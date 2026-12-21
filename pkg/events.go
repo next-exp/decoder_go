@@ -3,6 +3,7 @@ package decoder
 type EventType struct {
 	hasReadoutCode   bool
 	sipmSamples      int // Header length is available even when every FEB is zero suppressed.
+	sipmZS           bool
 	RunNumber        uint32
 	PmtWaveforms     map[uint16][]int16
 	BlrWaveforms     map[uint16][]int16

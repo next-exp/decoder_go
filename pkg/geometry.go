@@ -10,7 +10,7 @@ import (
 type waveformLayout struct {
 	name    string
 	order   []SensorMappingHDF5
-	mapped  map[uint16]struct{} // Only needed for fixed, DB-ordered rows.
+	mapped  map[uint16]struct{} // Only needed for fixed rows.
 	samples int
 }
 
@@ -64,7 +64,23 @@ func (l *eventLayout) measure(e *EventType, previous *eventLayout) error {
 	if configuration.NoDB {
 		pmts = sortSensorsByElecID(e.PmtWaveforms)
 		blrs = sortSensorsByElecID(e.BlrWaveforms)
-		sipms = sortSensorsByElecID(e.SipmWaveforms)
+		if e.sipmZS && l.sipm.mapped == nil {
+			// Offline decoding without a supplied layout can resolve it once
+			// from the loaded run mapping. A ZS packet cannot define the rows.
+			fixed, err := sipmLayout(nil)
+			if err != nil {
+				return err
+			}
+			l.sipm = fixed
+		}
+		if l.sipm.mapped != nil {
+			sipms = l.sipm.order
+			if len(sipms) != 0 && e.sipmSamples == 0 && len(e.SipmWaveforms) == 0 {
+				return fmt.Errorf("sipmrwf: missing SiPM data and header")
+			}
+		} else {
+			sipms = sortSensorsByElecID(e.SipmWaveforms)
+		}
 		lg = sortSensorsByElecID(e.FibersLG)
 		hg = sortSensorsByElecID(e.FibersHG)
 	} else {

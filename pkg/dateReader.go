@@ -78,6 +78,12 @@ func ReadGDC(eventData []byte, header EventHeaderStruct) (EventType, error) {
 		}
 	}
 
+	// A fully suppressed FEB still has a pair of SiPM links. A pending
+	// half-payload cannot safely be represented as an all-zero waveform.
+	if len(sipmPayloads) != 0 {
+		event.Error = true
+		return event, fmt.Errorf("event %d has %d unpaired SiPM links", event.EventID, len(sipmPayloads))
+	}
 	processPmtIds(&event, configuration)
 	processFiberIds(&event, configuration)
 	return event, nil

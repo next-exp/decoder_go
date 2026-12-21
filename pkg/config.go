@@ -29,6 +29,10 @@ type Configuration struct {
 	CompressionLevel int            `json:"compression_level"`
 	BloscAlgorithm   BloscAlgorithm `json:"blosc_algorithm"`
 	BloscShuffle     BloscShuffle   `json:"blosc_shuffle"`
+
+	// Supply the fixed electronics order for no_db SiPM output. An empty
+	// list disables SiPM rows. A missing list allows a run mapping fallback.
+	SipmElectronicsIDs []uint16 `json:"sipm_electronics_ids"`
 }
 
 var configuration Configuration

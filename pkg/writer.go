@@ -64,6 +64,12 @@ func NewWriter(filename string) (*Writer, error) {
 
 	var err error
 	writer := &Writer{}
+	if configuration.NoDB && configuration.SipmElectronicsIDs != nil {
+		writer.layout.sipm, err = sipmLayout(configuration.SipmElectronicsIDs)
+		if err != nil {
+			return nil, err
+		}
+	}
 	writer.File, err = openFile(filename)
 	if err != nil {
 		return nil, err
@@ -224,6 +230,9 @@ func (w *Writer) WriteEvent(event *EventType) error {
 		return w.writeErr
 	}
 	var next eventLayout
+	// The channel list belongs to the writer. Each event supplies its own
+	// sample count, even if its payload contains no active channels.
+	next.sipm = w.layout.sipm
 	var previous *eventLayout
 	if w.FirstEvt {
 		previous = &w.layout
@@ -447,14 +456,9 @@ func writeWaveforms(dset *hdf5.Dataset, waveforms map[uint16][]int16,
 	order []SensorMappingHDF5, evtCounter int, nSensors int, nSamples int) error {
 	data := make([]int16, nSensors*nSamples)
 	for i, sensor := range order {
-		// Write only if the corresponding sensor has data
-		// if not, the data array will be filled with zeros for that sensor
-		if _, ok := waveforms[uint16(sensor.channel)]; !ok {
-			continue
-		}
-		for j, sample := range waveforms[uint16(sensor.channel)] {
-			data[i*nSamples+j] = int16(sample)
-		}
+		// Geometry is already validated. An absent (suppressed) channel
+		// copies zero samples, leaving the entire row zero-filled.
+		copy(data[i*nSamples:(i+1)*nSamples], waveforms[uint16(sensor.channel)])
 	}
 	return appendRows(dset, &data, evtCounter, []uint{1, uint(nSensors), uint(nSamples)})
 }
