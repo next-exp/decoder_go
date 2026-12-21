@@ -10,6 +10,7 @@ import (
 type waveformLayout struct {
 	name    string
 	order   []SensorMappingHDF5
+	mapped  map[uint16]struct{} // Only needed for fixed, DB-ordered rows.
 	samples int
 }
 
@@ -18,9 +19,24 @@ type eventLayout struct {
 	external, sum          int
 }
 
+// Index the actual output rows once per writer. A missing input may be
+// zero-suppressed, but every supplied waveform must have a destination.
+func mappedChannels(order []SensorMappingHDF5) map[uint16]struct{} {
+	ids := make(map[uint16]struct{}, len(order))
+	for _, row := range order {
+		ids[uint16(row.channel)] = struct{}{}
+	}
+	return ids
+}
+
 func (l *waveformLayout) measure(name string, order []SensorMappingHDF5, waves map[uint16][]int16, samples int) error {
 	l.name, l.order, l.samples = name, order, samples
 	for ch, values := range waves {
+		if l.mapped != nil {
+			if _, ok := l.mapped[ch]; !ok {
+				return fmt.Errorf("%s: unmapped electronics ID %d", name, ch)
+			}
+		}
 		if len(values) == 0 {
 			return fmt.Errorf("%s channel %d has no samples", name, ch)
 		}
@@ -57,12 +73,18 @@ func (l *eventLayout) measure(e *EventType, previous *eventLayout) error {
 		if previous == nil {
 			pmts = sortSensorsBySensorID(sensorsMap.Pmts.ToSensorID)
 			sipms = sortSensorsBySensorID(sensorsMap.Sipms.ToSensorID)
+			l.pmt.mapped = mappedChannels(pmts)
+			l.sipm.mapped = mappedChannels(sipms)
 		} else {
 			pmts, sipms = previous.pmt.order, previous.sipm.order
+			l.pmt.mapped, l.sipm.mapped = previous.pmt.mapped, previous.sipm.mapped
 		}
 		if len(e.BlrWaveforms) > 0 {
 			blrs = pmts
+			l.blr.mapped = l.pmt.mapped
 		}
+		// Fiber rows are built from the incoming IDs, including an explicit
+		// 0xFFFF sensor ID for unknown fibers. check locks that order thereafter.
 		lg = sortSensorsBySensorIDForWaveforms(sensorsMap.Fibers.ToSensorID, e.FibersLG)
 		hg = sortSensorsBySensorIDForWaveforms(sensorsMap.Fibers.ToSensorID, e.FibersHG)
 	}
