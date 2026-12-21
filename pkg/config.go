@@ -31,7 +31,7 @@ type Configuration struct {
 	BloscShuffle     BloscShuffle   `json:"blosc_shuffle"`
 
 	// Supply the fixed electronics order for no_db SiPM output. An empty
-	// list disables SiPM rows. A missing list allows a run mapping fallback.
+	// list disables SiPM rows. Omit it only for unsuppressed SiPM data.
 	SipmElectronicsIDs []uint16 `json:"sipm_electronics_ids"`
 }
 

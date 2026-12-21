@@ -64,14 +64,10 @@ func (l *eventLayout) measure(e *EventType, previous *eventLayout) error {
 	if configuration.NoDB {
 		pmts = sortSensorsByElecID(e.PmtWaveforms)
 		blrs = sortSensorsByElecID(e.BlrWaveforms)
+		// Unsuppressed packets describe the complete readout. A ZS packet
+		// only describes hits, even if its IDs match a previous event.
 		if e.sipmZS && l.sipm.mapped == nil {
-			// Offline decoding without a supplied layout can resolve it once
-			// from the loaded run mapping. A ZS packet cannot define the rows.
-			fixed, err := sipmLayout(nil)
-			if err != nil {
-				return err
-			}
-			l.sipm = fixed
+			return fmt.Errorf("sipmrwf: cannot write zero-suppressed SiPM data in no_db without an explicit FEB layout")
 		}
 		if l.sipm.mapped != nil {
 			sipms = l.sipm.order

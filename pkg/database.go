@@ -27,11 +27,15 @@ func LoadDatabase(dbConn *sqlx.DB, runNumber int) error {
 		logger.Error(errMessage.Error())
 		return err
 	}
-	sensorsMap, err = getSensorsFromDB(dbConn, runNumber)
-	if err != nil {
-		errMessage := fmt.Errorf("error getting sensors map from database: %w", err)
-		logger.Error(errMessage.Error())
-		return errMessage
+	// Clear a previous run's sensor mapping even when this run skips it.
+	sensorsMap = SensorsMap{}
+	if !configuration.NoDB {
+		sensorsMap, err = getSensorsFromDB(dbConn, runNumber)
+		if err != nil {
+			errMessage := fmt.Errorf("error getting sensors map from database: %w", err)
+			logger.Error(errMessage.Error())
+			return errMessage
+		}
 	}
 	fecElecIDBase, err = getFecElecIDBaseFromDB(dbConn, runNumber)
 	if err != nil {

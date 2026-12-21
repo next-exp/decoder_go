@@ -120,66 +120,63 @@ func TestNoDBSiPMZeroSuppression(t *testing.T) {
 }
 
 func TestResolveSipmElectronicsIDs(t *testing.T) {
-	old := sensorsMap
-	t.Cleanup(func() { sensorsMap = old })
-	sensorsMap = SensorsMap{}
-	for _, invalid := range [][]uint16{nil, {999}, {1064}, {57000}, {1000, 1000}} {
+	for _, invalid := range [][]uint16{{999}, {1064}, {57000}, {1000, 1000}} {
 		if _, err := ResolveSipmElectronicsIDs(invalid); err == nil {
 			t.Errorf("accepted %v", invalid)
 		}
+	}
+	omitted, err := ResolveSipmElectronicsIDs(nil)
+	if err != nil || omitted != nil {
+		t.Errorf("omitted: %#v %v", omitted, err)
 	}
 	empty, err := ResolveSipmElectronicsIDs([]uint16{})
 	if err != nil || empty == nil || len(empty) != 0 {
 		t.Errorf("explicit none: %#v %v", empty, err)
 	}
-	mapping := map[uint16]uint16{1000: 0}
-	sensorsMap.Sipms.ToSensorID = mapping
-	if _, err := ResolveSipmElectronicsIDs(nil); err == nil {
-		t.Fatal("accepted incomplete FEB")
-	}
-	for i := uint16(0); i < 64; i++ {
-		mapping[1000+i] = 63 - i
-		mapping[56000+i] = 127 - i
-	}
-	got, err := ResolveSipmElectronicsIDs(nil)
-	if err != nil || len(got) != 128 || got[0] != 1000 || got[63] != 1063 || got[64] != 56000 || got[127] != 56063 {
-		t.Fatalf("sparse FEB IDs: %v %v", got, err)
-	}
-	mapping[1000] = 0
-	if _, err := ResolveSipmElectronicsIDs(nil); err == nil {
-		t.Fatal("accepted duplicate sensor")
-	}
 }
 
-func TestNoDBZSMappingFallback(t *testing.T) {
+func TestStandaloneNoDBRejectsOnlySuppressedSiPMWrites(t *testing.T) {
+	// Even a complete run mapping says nothing about a test setup.
 	old := sensorsMap
 	t.Cleanup(func() { sensorsMap = old })
-	sensorsMap = SensorsMap{}
+	mapping := make(map[uint16]uint16)
+	for id := uint16(1000); id < 1064; id++ {
+		mapping[id] = id
+	}
+	sensorsMap = SensorsMap{Sipms: SensorMapping{ToSensorID: mapping}}
 	setTestConfiguration(t, Configuration{NoDB: true, ReadSiPMs: true, WriteData: true})
-	path := filepath.Join(t.TempDir(), "fallback.h5")
+	path := filepath.Join(t.TempDir(), "standalone.h5")
 	w, err := NewWriter(path)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := w.WriteEvent(suppressedEvent(t, 1, 1, 100, 1)); err == nil {
-		t.Error("allowed first ZS hit to determine output layout")
+	reject := func(event *EventType) {
+		t.Helper()
+		if err := w.WriteEvent(event); err == nil || !strings.Contains(err.Error(), "zero-suppressed SiPM data") {
+			t.Errorf("expected a missing layout error, got %v", err)
+		}
 	}
-	sensorsMap.Sipms.ToSensorID = map[uint16]uint16{}
-	for i := uint16(0); i < 64; i++ {
-		sensorsMap.Sipms.ToSensorID[1000+i] = 63 - i
+	reject(suppressedEvent(t, 1, 0, 0, 1))
+	reject(suppressedEvent(t, 2, 1, 10, 1))
+	for _, n := range []uint32{3, 4} {
+		e := newTestEvent()
+		e.EventID = n
+		e.SipmWaveforms = map[uint16][]int16{13036: {int16(n), 12, 14, 16}}
+		if err := w.WriteEvent(e); err != nil {
+			t.Errorf("unsuppressed event %d: %v", n, err)
+		}
 	}
-	if err := w.WriteEvent(suppressedEvent(t, 2, 0, 0, 1)); err != nil {
-		t.Error(err)
-	}
-	if err := w.WriteEvent(suppressedEvent(t, 3, 2, 88, 1)); err != nil {
-		t.Error(err)
-	}
+	reject(suppressedEvent(t, 5, 0, 0, 1))
 	if err := w.Close(); err != nil {
 		t.Fatal(err)
 	}
 	f := openForRead(t, path)
+	rows := readTableRows[SensorMappingHDF5](t, f, "/Sensors/DataSiPM")
+	if !slices.Equal(rows, []SensorMappingHDF5{{13036, -1}}) {
+		t.Errorf("unexpected sensor rows %+v", rows)
+	}
 	got, dims := readInt16Dataset(t, f, "/RD/sipmrwf")
-	if !slices.Equal(dims, []uint{2, 64, 4}) || got[64*4+4] != 88 {
-		t.Errorf("SiPM output shape %v or data incorrect", dims)
+	if !slices.Equal(dims, []uint{2, 1, 4}) || !slices.Equal(got, []int16{3, 12, 14, 16, 4, 12, 14, 16}) || datasetDims(t, f, "/Run/events")[0] != 2 {
+		t.Errorf("SiPM output shape %v or data incorrect: %v", dims, got)
 	}
 }
