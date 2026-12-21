@@ -5,12 +5,14 @@ import (
 	"fmt"
 	"reflect"
 	"sort"
+	"sync"
 
 	hdf5 "github.com/next-exp/hdf5-go"
-	"golang.org/x/exp/maps"
 )
 
 type Writer struct {
+	layout              eventLayout
+	writeErr            error
 	File                *hdf5.File
 	Filename            string
 	FirstEvt            bool
@@ -46,18 +48,17 @@ type Writer struct {
 
 const N_TRG_CH = 48
 
-func NewWriter(filename string) (*Writer, error) {
-	// Set string size for HDF5
-	hdf5.SetStringLength(STRLEN)
+var initStrings = sync.OnceFunc(func() { hdf5.SetStringLength(STRLEN) })
+var initBlosc = sync.OnceValue(func() error {
+	_, _, err := hdf5.RegisterBlosc()
+	return err
+})
 
-	// So far we are not using Blosc
+func NewWriter(filename string) (*Writer, error) {
+	initStrings()
 	if configuration.UseBlosc {
-		blosc_version, blosc_date, err := hdf5.RegisterBlosc()
-		_ = blosc_version
-		_ = blosc_date
-		//fmt.Println("Blosc version: ", blosc_version, " date: ", blosc_date)
-		if err != nil {
-			logger.Error(err.Error())
+		if err := initBlosc(); err != nil {
+			return nil, fmt.Errorf("register Blosc: %w", err)
 		}
 	}
 
@@ -115,7 +116,10 @@ func NewWriter(filename string) (*Writer, error) {
 		errs = append(errs, err)
 	}
 	writer.EvtCounter = 0
-	return writer, err
+	if len(errs) > 0 {
+		return nil, errors.Join(append(errs, writer.Close())...)
+	}
+	return writer, nil
 }
 
 func sortSensorsBySensorID(sensorsFromElecIDToSensorID map[uint16]uint16) []SensorMappingHDF5 {
@@ -134,6 +138,9 @@ func sortSensorsBySensorID(sensorsFromElecIDToSensorID map[uint16]uint16) []Sens
 
 	// Sort by sensorID
 	sort.Slice(sorted, func(i, j int) bool {
+		if sorted[i].sensorID == sorted[j].sensorID {
+			return sorted[i].channel < sorted[j].channel
+		}
 		return sorted[i].sensorID < sorted[j].sensorID
 	})
 	return sorted
@@ -156,6 +163,9 @@ func sortSensorsBySensorIDForWaveforms(dbMap map[uint16]uint16, waveforms map[ui
 		count++
 	}
 	sort.Slice(sorted, func(i, j int) bool {
+		if sorted[i].sensorID == sorted[j].sensorID {
+			return sorted[i].channel < sorted[j].channel
+		}
 		return sorted[i].sensorID < sorted[j].sensorID
 	})
 	return sorted
@@ -207,182 +217,181 @@ func buildSortedSensorIDs(pmtSensors map[uint16]uint16, fiberSensors map[uint16]
 	return all
 }
 
-func (w *Writer) WriteEvent(event *EventType) {
-	// Write event data
-	evtTimestamp := EventDataHDF5{
-		timestamp:  event.Timestamp,
-		evt_number: int32(event.EventID),
+// WriteEvent validates geometry before appending any metadata. A failed
+// HDF5 operation leaves the file incomplete and prevents further appends.
+func (w *Writer) WriteEvent(event *EventType) error {
+	if w.writeErr != nil {
+		return w.writeErr
 	}
-
-	writeEntryToTable(w.TriggerLostTable, TriggerLostHDF5{
-		triggerLost1: int32(event.TriggerConfig.TriggerLost1),
-		triggerLost2: int32(event.TriggerConfig.TriggerLost2),
-	}, w.EvtCounter)
-
-	writeEntryToTable(w.TriggerTypeTable, TriggerTypeHDF5{
-		trigger_type: int32(event.TriggerType),
-	}, w.EvtCounter)
-
-	var pmtSorted, blrSorted, sipmSorted, fiberLGSorted, fiberHGSorted []SensorMappingHDF5
-	var nPmts, nBlrs, nSipms, nFibersLG, nFibersHG int
-	var pmtSamples, sipmSamples, fiberSamples int
-	var nTrgChs int
-
-	if configuration.NoDB {
-		pmtSorted = sortSensorsByElecID(event.PmtWaveforms)
-		blrSorted = sortSensorsByElecID(event.BlrWaveforms)
-		sipmSorted = sortSensorsByElecID(event.SipmWaveforms)
-		fiberLGSorted = sortSensorsByElecID(event.FibersLG)
-		fiberHGSorted = sortSensorsByElecID(event.FibersHG)
-		nPmts = len(event.PmtWaveforms)
-		nSipms = len(event.SipmWaveforms)
-		nTrgChs = len(buildSortedElecIDs(event.PmtWaveforms, event.FibersLG))
+	var next eventLayout
+	var previous *eventLayout
+	if w.FirstEvt {
+		previous = &w.layout
+	}
+	if err := next.measure(event, previous); err != nil {
+		return fmt.Errorf("event %d code %d: %w", event.EventID, event.TriggerType, err)
+	}
+	if w.FirstEvt {
+		if err := w.layout.check(&next); err != nil {
+			return fmt.Errorf("event %d code %d: %w", event.EventID, event.TriggerType, err)
+		}
 	} else {
-		pmtSorted = sortSensorsBySensorID(sensorsMap.Pmts.ToSensorID)
-		// BLR channels are the PMT channels (dual-mode/HG waveforms are
-		// keyed by the LG PMT elecID), so they share the PMT ordering
-		blrSorted = pmtSorted
-		sipmSorted = sortSensorsBySensorID(sensorsMap.Sipms.ToSensorID)
-		fiberLGSorted = sortSensorsBySensorIDForWaveforms(sensorsMap.Fibers.ToSensorID, event.FibersLG)
-		fiberHGSorted = sortSensorsBySensorIDForWaveforms(sensorsMap.Fibers.ToSensorID, event.FibersHG)
-		nPmts = len(pmtSorted)
-		nSipms = len(sipmSorted)
-		nTrgChs = len(buildSortedSensorIDs(sensorsMap.Pmts.ToSensorID, sensorsMap.Fibers.ToSensorID))
+		w.layout = next
 	}
-	nBlrs = len(event.BlrWaveforms)
-	nFibersLG = len(event.FibersLG)
-	nFibersHG = len(event.FibersHG)
+	if err := w.appendEvent(event); err != nil {
+		w.writeErr = fmt.Errorf("file %s event %d code %d: %w", w.Filename, event.EventID, event.TriggerType, err)
+		return w.writeErr
+	}
+	return nil
+}
 
-	if nPmts > 0 {
-		if len(event.PmtWaveforms) > 0 {
-			randomPmt := maps.Values(event.PmtWaveforms)[0]
-			pmtSamples = len(randomPmt)
-		} else {
-			pmtSamples = 1
+// A mapping and its optional baselines must always use the waveform order.
+type waveformSet struct {
+	layout                    waveformLayout
+	waves                     map[uint16][]int16
+	baselines                 map[uint16]uint16
+	data, baseline, mapping   **hdf5.Dataset
+	baselineName, mappingName string
+}
+
+func (w *Writer) createEventDatasets(event *EventType, sets []waveformSet) error {
+	if err := writeEntryToTable(w.RunInfoTable, RunInfoHDF5{run_number: int32(event.RunNumber)}, 0); err != nil {
+		return fmt.Errorf("write run info: %w", err)
+	}
+	if err := w.writeTriggerConfiguration(event.TriggerConfig); err != nil {
+		return fmt.Errorf("write trigger configuration: %w", err)
+	}
+	l := &w.layout
+	nTrgChs := len(l.pmt.order) + len(l.lg.order)
+	if !configuration.NoDB {
+		nTrgChs = len(sensorsMap.Pmts.ToSensorID) + len(sensorsMap.Fibers.ToSensorID)
+	}
+	var err error
+	w.TriggerChannels, err = create2dArray(w.TriggerGroup, "events", nTrgChs)
+	if err != nil {
+		return fmt.Errorf("create trigger channels: %w", err)
+	}
+	for _, set := range sets {
+		name, order := set.layout.name, set.layout.order
+		if len(order) == 0 {
+			continue
+		}
+		*set.data, err = create3dArray(w.RDGroup, name, len(order), set.layout.samples)
+		if err != nil {
+			return fmt.Errorf("create %s: %w", name, err)
+		}
+		if set.baseline != nil {
+			*set.baseline, err = create2dArray(w.RDGroup, set.baselineName, len(order))
+			if err != nil {
+				return fmt.Errorf("create %s: %w", set.baselineName, err)
+			}
+		}
+		if *set.mapping == nil {
+			*set.mapping, err = createTable(w.SensorsGroup, set.mappingName, SensorMappingHDF5{})
+			if err != nil {
+				return err
+			}
+		}
+		if err := writeArrayToTable(*set.mapping, &order, 0); err != nil {
+			return fmt.Errorf("write %s: %w", set.mappingName, err)
 		}
 	}
-
-	if nSipms > 0 {
-		if len(event.SipmWaveforms) > 0 {
-			randomSipm := maps.Values(event.SipmWaveforms)[0]
-			sipmSamples = len(randomSipm)
-		} else {
-			sipmSamples = 1
+	if l.external > 0 {
+		w.ExtTrgWaveform, err = create2dArray(w.RDGroup, "ext_pmt", l.external)
+		if err != nil {
+			return fmt.Errorf("create ext_pmt: %w", err)
 		}
 	}
-
-	if nFibersLG > 0 || nFibersHG > 0 {
-		if len(event.FibersLG) > 0 {
-			randomFiber := maps.Values(event.FibersLG)[0]
-			fiberSamples = len(randomFiber)
-		} else if len(event.FibersHG) > 0 {
-			randomFiber := maps.Values(event.FibersHG)[0]
-			fiberSamples = len(randomFiber)
-		} else {
-			fiberSamples = 1
+	if l.sum > 0 {
+		w.PmtSumWaveform, err = create2dArray(w.RDGroup, "pmt_sum", l.sum)
+		if err != nil {
+			return fmt.Errorf("create pmt_sum: %w", err)
+		}
+		w.PmtSumBaseline, err = create2dArray(w.RDGroup, "pmt_sum_baseline", 1)
+		if err != nil {
+			return fmt.Errorf("create pmt_sum_baseline: %w", err)
 		}
 	}
+	return nil
+}
 
+func (w *Writer) appendEvent(event *EventType) error {
+	l := &w.layout
+	sets := []waveformSet{
+		{l.pmt, event.PmtWaveforms, event.Baselines, &w.PmtWaveforms, &w.Baselines, &w.PmtMappingTable, "pmt_baselines", "DataPMT"},
+		{l.blr, event.BlrWaveforms, event.BlrBaselines, &w.BlrWaveforms, &w.BlrBaselines, &w.BlrMappingTable, "blr_baselines", "DataBLR"},
+		{l.sipm, event.SipmWaveforms, nil, &w.SipmWaveforms, nil, &w.SipmMappingTable, "", "DataSiPM"},
+		{l.lg, event.FibersLG, event.FiberBaselinesLG, &w.FiberWaveformsLG, &w.FiberBaselinesLG, &w.FiberMappingTableLG, "fiber_baselines_lg", "DataFiberLG"},
+		{l.hg, event.FibersHG, event.FiberBaselinesHG, &w.FiberWaveformsHG, &w.FiberBaselinesHG, &w.FiberMappingTableHG, "fiber_baselines_hg", "DataFiberHG"},
+	}
 	if !w.FirstEvt {
-		writeEntryToTable(w.RunInfoTable, RunInfoHDF5{run_number: int32(event.RunNumber)}, w.EvtCounter)
-		writeArrayToTable(w.PmtMappingTable, &pmtSorted, w.EvtCounter)
-		writeArrayToTable(w.SipmMappingTable, &sipmSorted, w.EvtCounter)
-		w.writeTriggerConfiguration(event.TriggerConfig)
-
-		w.TriggerChannels = create2dArray(w.TriggerGroup, "events", nTrgChs)
-
-		if nPmts > 0 {
-			w.PmtWaveforms = create3dArray(w.RDGroup, "pmtrwf", nPmts, pmtSamples)
-			w.Baselines = create2dArray(w.RDGroup, "pmt_baselines", nPmts)
+		if err := w.createEventDatasets(event, sets); err != nil {
+			return err
 		}
-		if nSipms > 0 {
-			w.SipmWaveforms = create3dArray(w.RDGroup, "sipmrwf", nSipms, sipmSamples)
-		}
-
-		if event.ExtTrgWaveform != nil {
-			samples := len(*event.ExtTrgWaveform)
-			w.ExtTrgWaveform = create2dArray(w.RDGroup, "ext_pmt", samples)
-		}
-
-		if event.PmtSumWaveform != nil {
-			samples := len(*event.PmtSumWaveform)
-			w.PmtSumWaveform = create2dArray(w.RDGroup, "pmt_sum", samples)
-			w.PmtSumBaseline = create2dArray(w.RDGroup, "pmt_sum_baseline", 1)
-		}
-
-		if len(event.BlrWaveforms) > 0 {
-			w.BlrWaveforms = create3dArray(w.RDGroup, "pmtblr", len(blrSorted), pmtSamples)
-			w.BlrBaselines = create2dArray(w.RDGroup, "blr_baselines", len(blrSorted))
-			w.BlrMappingTable, _ = createTable(w.SensorsGroup, "DataBLR", SensorMappingHDF5{})
-			writeArrayToTable(w.BlrMappingTable, &blrSorted, w.EvtCounter)
-		}
-
-		if len(event.FibersLG) > 0 {
-			w.FiberWaveformsLG = create3dArray(w.RDGroup, "fiberrwf_lg", nFibersLG, fiberSamples)
-			w.FiberBaselinesLG = create2dArray(w.RDGroup, "fiber_baselines_lg", nFibersLG)
-			w.FiberMappingTableLG, _ = createTable(w.SensorsGroup, "DataFiberLG", SensorMappingHDF5{})
-			writeArrayToTable(w.FiberMappingTableLG, &fiberLGSorted, w.EvtCounter)
-		}
-
-		if len(event.FibersHG) > 0 {
-			w.FiberWaveformsHG = create3dArray(w.RDGroup, "fiberrwf_hg", nFibersHG, fiberSamples)
-			w.FiberBaselinesHG = create2dArray(w.RDGroup, "fiber_baselines_hg", nFibersHG)
-			w.FiberMappingTableHG, _ = createTable(w.SensorsGroup, "DataFiberHG", SensorMappingHDF5{})
-			writeArrayToTable(w.FiberMappingTableHG, &fiberHGSorted, w.EvtCounter)
-		}
-
 		w.FirstEvt = true
 	}
-
-	writeEntryToTable(w.EventTable, evtTimestamp, w.EvtCounter)
-
-	// Write waveforms
-	if nPmts > 0 {
-		writeWaveforms(w.PmtWaveforms, event.PmtWaveforms, pmtSorted, w.EvtCounter, nPmts, pmtSamples)
-		writeBaselines(w.Baselines, event.Baselines, pmtSorted, w.EvtCounter, nPmts)
-	}
-	if nBlrs > 0 {
-		// In DB mode blrSorted is the PMT ordering; in no-DB mode it is the
-		// elecID ordering of the BLR channels actually present. Waveforms
-		// and baselines must use the same order and row count.
-		writeWaveforms(w.BlrWaveforms, event.BlrWaveforms, blrSorted, w.EvtCounter, len(blrSorted), pmtSamples)
-		writeBaselines(w.BlrBaselines, event.BlrBaselines, blrSorted, w.EvtCounter, len(blrSorted))
-	}
-	if nSipms > 0 {
-		writeWaveforms(w.SipmWaveforms, event.SipmWaveforms, sipmSorted, w.EvtCounter, nSipms, sipmSamples)
-	}
-	if nFibersLG > 0 {
-		writeWaveforms(w.FiberWaveformsLG, event.FibersLG, fiberLGSorted, w.EvtCounter, nFibersLG, fiberSamples)
-		writeBaselines(w.FiberBaselinesLG, event.FiberBaselinesLG, fiberLGSorted, w.EvtCounter, nFibersLG)
-	}
-	if nFibersHG > 0 {
-		writeWaveforms(w.FiberWaveformsHG, event.FibersHG, fiberHGSorted, w.EvtCounter, nFibersHG, fiberSamples)
-		writeBaselines(w.FiberBaselinesHG, event.FiberBaselinesHG, fiberHGSorted, w.EvtCounter, nFibersHG)
+	for _, set := range sets {
+		order := set.layout.order
+		if len(order) == 0 {
+			continue
+		}
+		if err := writeWaveforms(*set.data, set.waves, order, w.EvtCounter, len(order), set.layout.samples); err != nil {
+			return fmt.Errorf("write %s: %w", set.layout.name, err)
+		}
+		if set.baseline != nil {
+			if err := writeBaselines(*set.baseline, set.baselines, order, w.EvtCounter, len(order)); err != nil {
+				return fmt.Errorf("write %s: %w", set.baselineName, err)
+			}
+		}
 	}
 	if event.ExtTrgWaveform != nil {
-		writeSingleWaveform(w.ExtTrgWaveform, event.ExtTrgWaveform, w.EvtCounter)
+		if err := writeSingleWaveform(w.ExtTrgWaveform, event.ExtTrgWaveform, w.EvtCounter); err != nil {
+			return fmt.Errorf("write ExtTrgWaveform: %w", err)
+		}
 	}
 	if event.PmtSumWaveform != nil {
-		writeSingleWaveform(w.PmtSumWaveform, event.PmtSumWaveform, w.EvtCounter)
+		if err := writeSingleWaveform(w.PmtSumWaveform, event.PmtSumWaveform, w.EvtCounter); err != nil {
+			return fmt.Errorf("write PmtSumWaveform: %w", err)
+		}
 		pmtSumBaseline := []int16{int16(event.PmtSumBaseline)}
-		writeSingleWaveform(w.PmtSumBaseline, &pmtSumBaseline, w.EvtCounter)
+
+		if err := writeSingleWaveform(w.PmtSumBaseline, &pmtSumBaseline, w.EvtCounter); err != nil {
+			return fmt.Errorf("write PmtSumBaseline: %w", err)
+		}
 	}
 
 	if configuration.NoDB {
 		sortedElecIDs := buildSortedElecIDs(event.PmtWaveforms, event.FibersLG)
-		writeTriggerChannelsNoDB(w.TriggerChannels, event.TriggerConfig.TrgChannels, sortedElecIDs, w.EvtCounter)
+
+		if err := writeTriggerChannelsNoDB(w.TriggerChannels, event.TriggerConfig.TrgChannels, sortedElecIDs, w.EvtCounter); err != nil {
+			return fmt.Errorf("write TriggerChannels: %w", err)
+		}
 	} else {
 		sortedSensorIDs := buildSortedSensorIDs(sensorsMap.Pmts.ToSensorID, sensorsMap.Fibers.ToSensorID)
-		writeTriggerChannels(w.TriggerChannels, event.TriggerConfig.TrgChannels,
-			sensorsMap.Pmts.ToSensorID, sensorsMap.Fibers.ToSensorID, sortedSensorIDs, w.EvtCounter)
+
+		if err := writeTriggerChannels(w.TriggerChannels, event.TriggerConfig.TrgChannels, sensorsMap.Pmts.ToSensorID, sensorsMap.Fibers.ToSensorID, sortedSensorIDs, w.EvtCounter); err != nil {
+			return fmt.Errorf("write TriggerChannels: %w", err)
+		}
 	}
 
+	lost := TriggerLostHDF5{triggerLost1: int32(event.TriggerConfig.TriggerLost1), triggerLost2: int32(event.TriggerConfig.TriggerLost2)}
+	if err := writeEntryToTable(w.TriggerLostTable, lost, w.EvtCounter); err != nil {
+		return fmt.Errorf("write trigger losses: %w", err)
+	}
+	if err := writeEntryToTable(w.TriggerTypeTable, TriggerTypeHDF5{trigger_type: int32(event.TriggerType)}, w.EvtCounter); err != nil {
+		return fmt.Errorf("write trigger type: %w", err)
+	}
+	stamp := EventDataHDF5{timestamp: event.Timestamp, evt_number: int32(event.EventID)}
+	if err := writeEntryToTable(w.EventTable, stamp, w.EvtCounter); err != nil {
+		return fmt.Errorf("write event metadata: %w", err)
+	}
 	w.EvtCounter++
+	return nil
 }
 
 func writeTriggerChannels(dset *hdf5.Dataset, channels []uint16,
 	pmtSensors map[uint16]uint16, fiberSensors map[uint16]uint16,
-	sortedSensorIDs []uint16, evtCounter int) {
+	sortedSensorIDs []uint16, evtCounter int) error {
 	nTrgChs := len(sortedSensorIDs)
 	posMap := make(map[uint16]int, nTrgChs)
 	for i, sensorID := range sortedSensorIDs {
@@ -407,10 +416,10 @@ func writeTriggerChannels(dset *hdf5.Dataset, channels []uint16,
 			fmt.Println("Trigger channel not found in mapping: ", elecid)
 		}
 	}
-	write2dArray(dset, &trgChannels, evtCounter, nTrgChs)
+	return appendRows(dset, &trgChannels, evtCounter, []uint{1, uint(nTrgChs)})
 }
 
-func writeTriggerChannelsNoDB(dset *hdf5.Dataset, channels []uint16, sortedElecIDs []uint16, evtCounter int) {
+func writeTriggerChannelsNoDB(dset *hdf5.Dataset, channels []uint16, sortedElecIDs []uint16, evtCounter int) error {
 	nTrgChs := len(sortedElecIDs)
 	posMap := make(map[uint16]int, nTrgChs)
 	for i, elecID := range sortedElecIDs {
@@ -431,11 +440,11 @@ func writeTriggerChannelsNoDB(dset *hdf5.Dataset, channels []uint16, sortedElecI
 			fmt.Println("Trigger channel not found: ", elecid)
 		}
 	}
-	write2dArray(dset, &trgChannels, evtCounter, nTrgChs)
+	return appendRows(dset, &trgChannels, evtCounter, []uint{1, uint(nTrgChs)})
 }
 
 func writeWaveforms(dset *hdf5.Dataset, waveforms map[uint16][]int16,
-	order []SensorMappingHDF5, evtCounter int, nSensors int, nSamples int) {
+	order []SensorMappingHDF5, evtCounter int, nSensors int, nSamples int) error {
 	data := make([]int16, nSensors*nSamples)
 	for i, sensor := range order {
 		// Write only if the corresponding sensor has data
@@ -447,20 +456,20 @@ func writeWaveforms(dset *hdf5.Dataset, waveforms map[uint16][]int16,
 			data[i*nSamples+j] = int16(sample)
 		}
 	}
-	write3dArray(dset, &data, evtCounter, nSensors, nSamples)
+	return appendRows(dset, &data, evtCounter, []uint{1, uint(nSensors), uint(nSamples)})
 }
 
-func writeSingleWaveform(dset *hdf5.Dataset, waveform *[]int16, evtCounter int) {
+func writeSingleWaveform(dset *hdf5.Dataset, waveform *[]int16, evtCounter int) error {
 	nSamples := len(*waveform)
 	data := make([]int16, nSamples)
 	for i, value := range *waveform {
 		data[i] = value
 	}
-	write2dArray(dset, &data, evtCounter, nSamples)
+	return appendRows(dset, &data, evtCounter, []uint{1, uint(nSamples)})
 }
 
 func writeBaselines(dset *hdf5.Dataset, baselines map[uint16]uint16,
-	order []SensorMappingHDF5, evtCounter int, nSensors int) {
+	order []SensorMappingHDF5, evtCounter int, nSensors int) error {
 	data := make([]int16, nSensors)
 	for i, sensor := range order {
 		// Write only if the corresponding sensor has data
@@ -470,7 +479,7 @@ func writeBaselines(dset *hdf5.Dataset, baselines map[uint16]uint16,
 		}
 		data[i] = int16(baselines[uint16(sensor.channel)])
 	}
-	write2dArray(dset, &data, evtCounter, nSensors)
+	return appendRows(dset, &data, evtCounter, []uint{1, uint(nSensors)})
 }
 
 func (w *Writer) Close() error {
@@ -623,7 +632,7 @@ func (w *Writer) Close() error {
 	return nil
 }
 
-func (w *Writer) writeTriggerConfiguration(params TriggerData) {
+func (w *Writer) writeTriggerConfiguration(params TriggerData) error {
 	t := reflect.TypeOf(params)
 	n := t.NumField()
 	entries := make([]TriggerParamsHDF5, n)
@@ -653,21 +662,23 @@ func (w *Writer) writeTriggerConfiguration(params TriggerData) {
 		}
 	}
 	toWrite := entries[:fieldsToWrite]
-	writeArrayToTable(w.TriggerParamsTable, &toWrite, w.EvtCounter)
+	return writeArrayToTable(w.TriggerParamsTable, &toWrite, w.EvtCounter)
 }
 
-func ProcessDecodedEvent(event EventType, configuration Configuration,
-	writer *Writer, writer2 *Writer) {
-	if configuration.WriteData && !event.Error {
-		if configuration.SplitTrg {
-			switch int(event.TriggerType) {
-			case configuration.TrgCode1:
-				writer.WriteEvent(&event)
-			case configuration.TrgCode2:
-				writer2.WriteEvent(&event)
-			}
-		} else {
-			writer.WriteEvent(&event)
+func ProcessDecodedEvent(event EventType, configuration Configuration, writer, writer2 *Writer) {
+	if !configuration.WriteData || event.Error {
+		return
+	}
+	if configuration.SplitTrg {
+		switch int(event.TriggerType) {
+		case configuration.TrgCode1:
+		case configuration.TrgCode2:
+			writer = writer2
+		default:
+			return
 		}
+	}
+	if err := writer.WriteEvent(&event); err != nil {
+		logger.Error(err.Error())
 	}
 }

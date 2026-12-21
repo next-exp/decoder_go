@@ -23,6 +23,12 @@ func ReadSipmFEC(data []uint16, evtFormat *EventFormat, dateHeader *EventHeaderS
 	// SiPMs are sampled at 1 MHz, while PMTs are sampled at 40 MHz
 	// The buffer samples parameter from the headers is for PMTs
 	bufferSamples = bufferSamples / 40
+	if event.sipmSamples != 0 && event.sipmSamples != int(bufferSamples) {
+		event.Error = true
+		logger.Error("inconsistent SiPM buffer lengths in event")
+		return
+	}
+	event.sipmSamples = int(bufferSamples)
 
 	MAX_SiPMs := 3584
 	MAX_FEBs := 56

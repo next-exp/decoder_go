@@ -123,8 +123,7 @@ func readEquipment(eventData []byte, position int, header EventHeaderStruct, eve
 	// Set event timestamp. All subevents should be at the same time
 	// so we can use the timestamp from the any of them
 	event.Timestamp = evtFormat.Timestamp
-	// Set trigger type. All subevents should have the same trigger type
-	event.TriggerType = evtFormat.TriggerType
+	event.recordTriggerCode(evtFormat.FecType, evtFormat.TriggerType)
 
 	// Check error bit
 	if evtFormat.ErrorBit {

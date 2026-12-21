@@ -53,7 +53,9 @@ func processWorkerResults(results []decoder.EventType, writer *decoder.Writer) {
 		fmt.Println("Processed event: ", evtsProcessed, event.EventID)
 		start := time.Now()
 		if configuration.WriteData && !event.Error {
-			writer.WriteEvent(&event)
+			if err := writer.WriteEvent(&event); err != nil {
+				logger.Error(err.Error())
+			}
 		}
 
 		evtsProcessed++

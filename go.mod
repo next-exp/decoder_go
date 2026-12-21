@@ -7,7 +7,7 @@ require (
 	github.com/ianlancetaylor/cgosymbolizer v0.0.0-20250210230444-5fae499d98fc
 	github.com/jmoiron/sqlx v1.4.0
 	github.com/magefile/mage v1.15.0
-	github.com/next-exp/hdf5-go v0.0.0-20250408164249-b468a9f82d4b
+	github.com/next-exp/hdf5-go v0.0.0-20260723090539-dff7958c5eb5
 	golang.org/x/exp v0.0.0-20250106191152-7588d65b2ba8
 )
 
