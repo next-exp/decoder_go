@@ -238,11 +238,11 @@ func (w *Writer) WriteEvent(event *EventType) error {
 		previous = &w.layout
 	}
 	if err := next.measure(event, previous); err != nil {
-		return fmt.Errorf("event %d code %d: %w", event.EventID, event.TriggerType, err)
+		return &EventValidationError{EventID: event.EventID, TriggerType: event.TriggerType, Err: err}
 	}
 	if w.FirstEvt {
 		if err := w.layout.check(&next); err != nil {
-			return fmt.Errorf("event %d code %d: %w", event.EventID, event.TriggerType, err)
+			return &EventValidationError{EventID: event.EventID, TriggerType: event.TriggerType, Err: err}
 		}
 	} else {
 		w.layout = next
@@ -669,9 +669,15 @@ func (w *Writer) writeTriggerConfiguration(params TriggerData) error {
 	return writeArrayToTable(w.TriggerParamsTable, &toWrite, w.EvtCounter)
 }
 
-func ProcessDecodedEvent(event EventType, configuration Configuration, writer, writer2 *Writer) {
+// EventWriter appends one decoded event to an output stream.
+type EventWriter interface {
+	WriteEvent(*EventType) error
+}
+
+// ProcessDecodedEvent routes eligible events and returns the selected writer's error.
+func ProcessDecodedEvent(event EventType, configuration Configuration, writer, writer2 EventWriter) error {
 	if !configuration.WriteData || event.Error {
-		return
+		return nil
 	}
 	if configuration.SplitTrg {
 		switch int(event.TriggerType) {
@@ -679,10 +685,8 @@ func ProcessDecodedEvent(event EventType, configuration Configuration, writer, w
 		case configuration.TrgCode2:
 			writer = writer2
 		default:
-			return
+			return nil
 		}
 	}
-	if err := writer.WriteEvent(&event); err != nil {
-		logger.Error(err.Error())
-	}
+	return writer.WriteEvent(&event)
 }

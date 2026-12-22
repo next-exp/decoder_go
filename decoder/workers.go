@@ -1,9 +1,10 @@
 package main
 
 import (
+	"errors"
 	"fmt"
 	"io"
-	"time"
+	"sync"
 
 	decoder "github.com/next-exp/decoder_go/pkg"
 )
@@ -13,54 +14,59 @@ type WorkerData struct {
 	Header decoder.EventHeaderStruct
 }
 
-func worker(id int, jobs <-chan WorkerData, results chan<- decoder.EventType) {
-	defer func() {
-		if r := recover(); r != nil {
-			fmt.Printf("Worker %d recovered from panic: %v\n", id, r)
-			results <- decoder.EventType{Error: true}
+func processParallel(reader *FileReader, workers int, write func(decoder.EventType) error) error {
+	jobs := make(chan WorkerData, workers)
+	results := make(chan decoder.EventType, workers)
+	stop := make(chan struct{})
+	var wg sync.WaitGroup
+	var readErr error
+	wg.Add(1 + workers)
+	go func() {
+		defer wg.Done()
+		defer close(jobs)
+		for {
+			header, data, err := reader.getNextEvent()
+			if err != nil {
+				if err != io.EOF {
+					readErr = fmt.Errorf("reading event: %w", err)
+				}
+				return
+			}
+			select {
+			case <-stop:
+				return
+			case jobs <- WorkerData{Data: data, Header: header}:
+			}
 		}
 	}()
-
-	for event := range jobs {
-		fmt.Printf("Worker %d processing event %d\n", id, event.Header.EventId)
-		//fmt.Println("Data size:", len(event.Data), "Header: ", event.Header)
-		event, _ := decoder.ReadGDC(event.Data, event.Header)
-		results <- event
-	}
-}
-
-func sendEventsToWorkers(fileReader *FileReader, jobs chan<- WorkerData) {
-	for {
-		header, eventData, err := fileReader.getNextEvent()
-		if err != nil {
-			if err != io.EOF {
-				fmt.Println("Error reading event:", err)
+	for i := 0; i < workers; i++ {
+		go func() {
+			defer wg.Done()
+			for job := range jobs {
+				select {
+				case <-stop:
+					return
+				default:
+					results <- decodeEvent(job.Data, job.Header)
+				}
 			}
-			break
-		}
-		fmt.Printf("Reading event %d\n", decoder.EventIdGetNbInRun(header.EventId))
-		jobs <- WorkerData{Data: eventData, Header: header}
+		}()
 	}
-	close(jobs)
-}
+	go func() {
+		wg.Wait()
+		close(results)
+	}()
 
-func processWorkerResults(results chan decoder.EventType, writer *decoder.Writer,
-	writer2 *decoder.Writer, evtsToRead int) {
-	evtsProcessed := 0
-	var totalTime int64 = 0
-	fmt.Println("Waiting for events")
+	// On failure stop the reader and drain in-flight results so workers can
+	// finish sending before the output files are closed.
+	var writeErr error
 	for event := range results {
-		fmt.Println("Processed event: ", evtsProcessed, event.EventID)
-		start := time.Now()
-		decoder.ProcessDecodedEvent(event, configuration, writer, writer2)
-
-		evtsProcessed++
-		if evtsProcessed >= evtsToRead {
-			break
+		if writeErr == nil {
+			writeErr = write(event)
+			if writeErr != nil {
+				close(stop)
+			}
 		}
-
-		duration := time.Since(start)
-		totalTime += duration.Milliseconds()
 	}
-	fmt.Println("Total time writing: ", totalTime)
+	return errors.Join(writeErr, readErr)
 }
