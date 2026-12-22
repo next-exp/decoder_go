@@ -71,6 +71,6 @@ For example, simultaneous SUM hits on links 0 and 1 produce `[1, 1, 0, 0]`.
 Those hits leave the individual sensors unmarked in `/Trigger/events`.
 Other slots can still trigger individual sensors in the same event.
 
-`/Trigger/bf_sum` is a hard link to the same dataset for compatibility.
-Both names include PMT and BF hits. Read only one of them. For older files
-that lack `/Trigger/sum`, look for `/Trigger/bf_sum`.
+The writer uses `/Trigger/sum` for both PMT and BF hits, including runs
+configured through `bf_triggers`. Readers that also support older files
+can fall back to `/Trigger/bf_sum` for BF hits when `/Trigger/sum` is absent.

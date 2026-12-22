@@ -38,14 +38,12 @@ func writeTriggerMasks(t *testing.T, e *EventType, masks []uint64, width int) ([
 		return values
 	}
 	hits := read("events", width)
+	if f.LinkExists("/Trigger/bf_sum") {
+		t.Fatal("unexpected legacy /Trigger/bf_sum path")
+	}
 	var sums []int16
 	if f.LinkExists("/Trigger/sum") {
 		sums = read("sum", 4)
-		if !slices.Equal(sums, read("bf_sum", 4)) {
-			t.Fatal("legacy SUM path differs from /Trigger/sum")
-		}
-	} else if f.LinkExists("/Trigger/bf_sum") {
-		t.Fatal("legacy SUM path without /Trigger/sum")
 	}
 	return hits, sums
 }

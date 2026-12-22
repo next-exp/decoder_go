@@ -291,9 +291,6 @@ func (w *Writer) createEventDatasets(event *EventType, sets []waveformSet) error
 		if err != nil {
 			return fmt.Errorf("create SUM triggers: %w", err)
 		}
-		if err := linkLegacyTriggerSum(w.TriggerGroup, w.triggerSum); err != nil {
-			return err
-		}
 	}
 	for _, set := range sets {
 		name, order := set.layout.name, set.layout.order
