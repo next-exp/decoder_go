@@ -472,7 +472,9 @@ func TestEndToEndNoDBFixture(t *testing.T) {
 		if err != nil {
 			t.Fatalf("ReadGDC event %d: %v", i, err)
 		}
-		ProcessDecodedEvent(event, GetConfiguration(), writer, nil)
+		if err := ProcessDecodedEvent(event, GetConfiguration(), writer, nil); err != nil {
+			t.Fatalf("ProcessDecodedEvent event %d: %v", i, err)
+		}
 	}
 	if err := writer.Close(); err != nil {
 		t.Fatalf("Close: %v", err)

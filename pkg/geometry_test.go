@@ -1,6 +1,7 @@
 package decoder
 
 import (
+	"errors"
 	"path/filepath"
 	"reflect"
 	"strings"
@@ -122,24 +123,32 @@ func TestFullySuppressedSiPMsKeepHeaderLength(t *testing.T) {
 }
 
 func TestHDF5WriteFailure(t *testing.T) {
-	setTestConfiguration(t, Configuration{NoDB: true})
+	cfg := Configuration{NoDB: true, WriteData: true, SplitTrg: true, TrgCode2: 3}
+	setTestConfiguration(t, cfg)
 	w, err := NewWriter(filepath.Join(t.TempDir(), "failed.h5"))
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer w.Close()
-	if err = w.WriteEvent(buildWriterTestEvent(1, 0)); err != nil {
+	write := func(e *EventType) error { return ProcessDecodedEvent(*e, cfg, nil, w) }
+	bad := buildWriterTestEvent(0, 0)
+	bad.PmtWaveforms[100] = nil
+	var rejected *EventValidationError
+	if err := write(bad); !errors.As(err, &rejected) || w.EvtCounter != 0 {
+		t.Fatalf("expected pre-append validation failure, got %v", err)
+	}
+	if err = write(buildWriterTestEvent(1, 0)); err != nil {
 		t.Fatal(err)
 	}
 	// Simulate losing a dataset after file creation.
 	ds := w.SipmWaveforms
 	w.SipmWaveforms = nil
-	err = w.WriteEvent(buildWriterTestEvent(2, 100))
+	err = write(buildWriterTestEvent(2, 100))
 	w.SipmWaveforms = ds
-	if err == nil || !strings.Contains(err.Error(), "sipmrwf") {
+	if err == nil || errors.As(err, &rejected) || !strings.Contains(err.Error(), "sipmrwf") {
 		t.Fatalf("missing write failure: %v", err)
 	}
-	if got := w.WriteEvent(buildWriterTestEvent(3, 200)); got != err || w.EvtCounter != 1 {
+	if got := write(buildWriterTestEvent(3, 200)); got != err || w.EvtCounter != 1 {
 		t.Fatalf("partial file accepted subsequent data, count=%d, error=%v", w.EvtCounter, got)
 	}
 }

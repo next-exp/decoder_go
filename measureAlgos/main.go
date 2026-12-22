@@ -190,7 +190,9 @@ func processEvent(eventData []byte, header decoder.EventHeaderStruct, writer *de
 		logger.Error(message)
 		return
 	}
-	decoder.ProcessDecodedEvent(event, configuration, writer, writer2)
+	if err := decoder.ProcessDecodedEvent(event, configuration, writer, writer2); err != nil {
+		logger.Error(err.Error())
+	}
 }
 
 func parseAlgorithm(algorithm string) decoder.BloscAlgorithm {
