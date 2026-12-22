@@ -76,56 +76,62 @@ func NewWriter(filename string) (*Writer, error) {
 	}
 	writer.Filename = filename
 
-	errs := make([]error, 0)
-	writer.RunGroup, err = createGroup(writer.File, "Run")
-	if err != nil {
-		errs = append(errs, err)
-	}
-	writer.RDGroup, err = createGroup(writer.File, "RD")
-	if err != nil {
-		errs = append(errs, err)
-	}
-	writer.SensorsGroup, err = createGroup(writer.File, "Sensors")
-	if err != nil {
-		errs = append(errs, err)
-	}
-	writer.TriggerGroup, err = createGroup(writer.File, "Trigger")
-	if err != nil {
-		errs = append(errs, err)
-	}
-	writer.EventTable, err = createTable(writer.RunGroup, "events", EventDataHDF5{})
-	if err != nil {
-		errs = append(errs, err)
-	}
-	writer.RunInfoTable, err = createTable(writer.RunGroup, "runInfo", RunInfoHDF5{})
-	if err != nil {
-		errs = append(errs, err)
-	}
-	writer.TriggerParamsTable, err = createTable(writer.TriggerGroup, "configuration", TriggerParamsHDF5{})
-	if err != nil {
-		errs = append(errs, err)
-	}
-	writer.TriggerLostTable, err = createTable(writer.TriggerGroup, "triggerLost", TriggerLostHDF5{})
-	if err != nil {
-		errs = append(errs, err)
-	}
-	writer.TriggerTypeTable, err = createTable(writer.TriggerGroup, "trigger", TriggerTypeHDF5{})
-	if err != nil {
-		errs = append(errs, err)
-	}
-	writer.PmtMappingTable, err = createTable(writer.SensorsGroup, "DataPMT", SensorMappingHDF5{})
-	if err != nil {
-		errs = append(errs, err)
-	}
-	writer.SipmMappingTable, err = createTable(writer.SensorsGroup, "DataSiPM", SensorMappingHDF5{})
-	if err != nil {
-		errs = append(errs, err)
-	}
-	writer.EvtCounter = 0
-	if len(errs) > 0 {
-		return nil, errors.Join(append(errs, writer.Close())...)
+	if err := writer.initialize(); err != nil {
+		return nil, err
 	}
 	return writer, nil
+}
+
+// initialize owns the open file and closes all acquired handles on failure.
+func (w *Writer) initialize() (err error) {
+	defer func() {
+		if err != nil {
+			err = errors.Join(err, w.Close())
+		}
+	}()
+
+	w.RunGroup, err = createGroup(w.File, "Run")
+	if err != nil {
+		return err
+	}
+	w.RDGroup, err = createGroup(w.File, "RD")
+	if err != nil {
+		return err
+	}
+	w.SensorsGroup, err = createGroup(w.File, "Sensors")
+	if err != nil {
+		return err
+	}
+	w.TriggerGroup, err = createGroup(w.File, "Trigger")
+	if err != nil {
+		return err
+	}
+	w.EventTable, err = createTable(w.RunGroup, "events", EventDataHDF5{})
+	if err != nil {
+		return err
+	}
+	w.RunInfoTable, err = createTable(w.RunGroup, "runInfo", RunInfoHDF5{})
+	if err != nil {
+		return err
+	}
+	w.TriggerParamsTable, err = createTable(w.TriggerGroup, "configuration", TriggerParamsHDF5{})
+	if err != nil {
+		return err
+	}
+	w.TriggerLostTable, err = createTable(w.TriggerGroup, "triggerLost", TriggerLostHDF5{})
+	if err != nil {
+		return err
+	}
+	w.TriggerTypeTable, err = createTable(w.TriggerGroup, "trigger", TriggerTypeHDF5{})
+	if err != nil {
+		return err
+	}
+	w.PmtMappingTable, err = createTable(w.SensorsGroup, "DataPMT", SensorMappingHDF5{})
+	if err != nil {
+		return err
+	}
+	w.SipmMappingTable, err = createTable(w.SensorsGroup, "DataSiPM", SensorMappingHDF5{})
+	return err
 }
 
 func sortSensorsBySensorID(sensorsFromElecIDToSensorID map[uint16]uint16) []SensorMappingHDF5 {
