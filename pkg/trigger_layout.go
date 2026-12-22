@@ -11,21 +11,21 @@ const (
 // The writer fixes both the output order and the gain selection for a file.
 // PMTs and fibers share a trigger array, but have different input numbering.
 type triggerLayout struct {
-	bf           [triggerLinks]BFTriggerConfig
+	links        [triggerLinks]TriggerLinkConfig
 	hasSum       bool
 	width        int
 	pmts, fibers map[uint16]int // electronics ID -> /Trigger/events column
 }
 
-func (l *triggerLayout) configure(settings map[uint16]BFTriggerConfig) error {
+func (l *triggerLayout) configure(settings map[uint16]TriggerLinkConfig) error {
 	for link, cfg := range settings {
 		if link >= triggerLinks {
-			return fmt.Errorf("invalid BF trigger link %d (expected 0..3)", link)
+			return fmt.Errorf("invalid trigger link %d (expected 0..3)", link)
 		}
 		if cfg.HighGainMask >= 1<<slotsPerLink {
-			return fmt.Errorf("BF trigger link %d: high_gain_mask %#x exceeds 12 bits", link, cfg.HighGainMask)
+			return fmt.Errorf("trigger link %d: high_gain_mask %#x exceeds 12 bits", link, cfg.HighGainMask)
 		}
-		l.bf[link] = cfg
+		l.links[link] = cfg
 		l.hasSum = l.hasSum || cfg.Sum
 	}
 	return nil
@@ -70,19 +70,20 @@ func (l *triggerLayout) resolve(channels []uint16) ([]int16, []int16) {
 		sums = make([]int16, triggerLinks)
 	}
 	for _, ch := range channels {
+		group, slot := ch/100, ch%100
+		// SUM replaces the trigger source even if the physical PMT is
+		// mapped or the board does not transmit a SUM waveform.
+		if group >= 1 && group <= triggerLinks && slot == 11 && l.links[group-1].Sum {
+			sums[group-1] = 1
+			continue
+		}
 		if col, ok := l.pmts[ch]; ok {
 			hits[col] = 1
 			continue
 		}
-		group, slot := ch/100, ch%100
 		var id uint16
 		if group >= 1 && group <= triggerLinks && slot < slotsPerLink {
-			link := group - 1
-			cfg := l.bf[link]
-			if slot == 11 && cfg.Sum {
-				sums[link] = 1
-				continue
-			}
+			cfg := l.links[group-1]
 			// The BF FPGA selects one of two ADC inputs before reporting
 			// the slot. Adjacent slots always have distinct input pairs.
 			id = 100*group + 2*slot

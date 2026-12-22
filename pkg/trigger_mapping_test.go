@@ -38,9 +38,12 @@ func writeTriggerMasks(t *testing.T, e *EventType, masks []uint64, width int) ([
 		return values
 	}
 	hits := read("events", width)
-	var sums []int16
 	if f.LinkExists("/Trigger/bf_sum") {
-		sums = read("bf_sum", 4)
+		t.Fatal("unexpected legacy /Trigger/bf_sum path")
+	}
+	var sums []int16
+	if f.LinkExists("/Trigger/sum") {
+		sums = read("sum", 4)
 	}
 	return hits, sums
 }
@@ -80,7 +83,7 @@ func TestTriggerBoardCombinations(t *testing.T) {
 				setTestConfiguration(t, Configuration{NoDB: noDB, WriteData: true})
 				got, sums := writeTriggerMasks(t, e, masks, 48)
 				if sums != nil {
-					t.Fatal("unexpected BF SUM dataset")
+					t.Fatal("unexpected SUM dataset")
 				}
 				for i, mask := range masks {
 					for bit := 0; bit < 48; bit++ {
@@ -153,7 +156,7 @@ func TestHDDemoTriggerPositions(t *testing.T) {
 
 			// BF1 selects HG on slots 8 and 9 (swapped), BF2 only on
 			// slot 8. BF2 and BF3 use SUM instead of individual slot 11.
-			const settings = `{"bf_triggers":{
+			const settings = `{"trigger_links":{
                 "0":{"high_gain_mask":768},
                 "1":{"high_gain_mask":256,"sum":true},
                 "2":{"sum":true}
@@ -175,14 +178,65 @@ func TestHDDemoTriggerPositions(t *testing.T) {
 	}
 }
 
-func TestInvalidBFTriggers(t *testing.T) {
-	for _, settings := range []map[uint16]BFTriggerConfig{{4: {Sum: true}}, {0: {HighGainMask: 0x1000}}} {
-		setTestConfiguration(t, Configuration{BFTriggers: settings})
+func TestSharedTriggerSum(t *testing.T) {
+	old := sensorsMap
+	t.Cleanup(func() { sensorsMap = old })
+	// Link 0 has a PMT row for slot 11, link 1 has no such row, link 2
+	// uses BF SUM, and link 3 still triggers on physical PMT 411.
+	e := newTestEvent()
+	e.PmtWaveforms[111] = []int16{1}
+	e.PmtWaveforms[200] = []int16{2}
+	e.FibersLG[322] = []int16{3}
+	e.PmtWaveforms[411] = []int16{4}
+	sensorsMap = SensorsMap{
+		Pmts:   SensorMapping{ToSensorID: map[uint16]uint16{111: 0, 200: 1, 411: 3}},
+		Fibers: SensorMapping{ToSensorID: map[uint16]uint16{322: 2}},
+	}
+	for _, noDB := range []bool{false, true} {
+		t.Run(fmt.Sprintf("no_db_%t", noDB), func(t *testing.T) {
+			cfg := Configuration{NoDB: noDB, WriteData: true}
+			if err := json.Unmarshal([]byte(`{
+				"trigger_links":{"0":{"sum":true},"1":{"sum":true},"2":{"sum":true}}
+			}`), &cfg); err != nil {
+				t.Fatal(err)
+			}
+			setTestConfiguration(t, cfg)
+			hits, sums := writeTriggerMasks(t, e, []uint64{
+				1<<11 | 1<<23 | 1<<35 | 1<<47,
+				1<<12 | 1<<23,
+				0,
+			}, 4)
+			if want := []int16{0, 0, 0, 1, 0, 1, 0, 0, 0, 0, 0, 0}; !slices.Equal(hits, want) {
+				t.Fatalf("sensor hits %v, want %v", hits, want)
+			}
+			if want := []int16{1, 1, 1, 0, 0, 1, 0, 0, 0, 0, 0, 0}; !slices.Equal(sums, want) {
+				t.Fatalf("SUM hits %v, want %v", sums, want)
+			}
+		})
+	}
+}
+
+func TestTriggerSumWithoutSensorRows(t *testing.T) {
+	setTestConfiguration(t, Configuration{NoDB: true, WriteData: true,
+		TriggerLinks: map[uint16]TriggerLinkConfig{3: {Sum: true}},
+	})
+	_, sums := writeTriggerMasks(t, newTestEvent(), []uint64{1 << 47}, 0)
+	if !slices.Equal(sums, []int16{0, 0, 0, 1}) {
+		t.Fatalf("SUM hits %v, want link 3", sums)
+	}
+}
+
+func TestInvalidTriggerLinks(t *testing.T) {
+	for _, cfg := range []Configuration{
+		{TriggerLinks: map[uint16]TriggerLinkConfig{4: {Sum: true}}},
+		{TriggerLinks: map[uint16]TriggerLinkConfig{0: {HighGainMask: 0x1000}}},
+	} {
+		setTestConfiguration(t, cfg)
 		path := filepath.Join(t.TempDir(), "invalid.h5")
 		w, err := NewWriter(path)
 		if err == nil {
 			w.Close()
-			t.Fatalf("accepted %v", settings)
+			t.Fatalf("accepted %v", cfg)
 		}
 		if _, err := os.Stat(path); !os.IsNotExist(err) {
 			t.Fatal("writer touched output before validation")
@@ -191,7 +245,7 @@ func TestInvalidBFTriggers(t *testing.T) {
 }
 
 func TestBFSeparateGainRows(t *testing.T) {
-	setTestConfiguration(t, Configuration{NoDB: true, BFTriggers: map[uint16]BFTriggerConfig{0: {HighGainMask: 2}}})
+	setTestConfiguration(t, Configuration{NoDB: true, TriggerLinks: map[uint16]TriggerLinkConfig{0: {HighGainMask: 2}}})
 	e := newTestEvent()
 	for _, id := range []uint16{100, 101, 102, 103} {
 		e.FibersLG[id] = []int16{1}
