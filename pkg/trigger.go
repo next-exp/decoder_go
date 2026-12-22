@@ -4,6 +4,8 @@ import (
 	"fmt"
 )
 
+// TriggerData keeps TrgChannels encoded as 100*(link+1) + local slot.
+// For a BF the slot is a pair index. Resolve it after all FECs are decoded.
 type TriggerData struct {
 	TriggerType     uint16   `hdf5:"triggerType"`
 	TriggerLost1    uint32   `hdf5:"triggerLost1"`
@@ -84,26 +86,15 @@ func ReadTriggerFEC(data []uint16, event *EventType) {
 	triggerType := (data[position] & 0x0FFFF) >> 15
 	position++
 
-	//Channels producing trigger
-	// Max 48 channels available, 0-47
-	// 47-32, 31-16, 15-0
+	// Three 16-bit words, most significant first. A 12-slot link can
+	// straddle two words. Keep the public channel order from bit 47 to 0.
 	trgChannels := make([]uint16, 0)
-	channelNumber := uint16(47)
-	for chinfo := 0; chinfo < 3; chinfo++ {
-		for j := 15; j >= 0; j-- {
-			activePMT := CheckBit(data[position]&0x0FFFF, uint16(j))
-			if activePMT {
-				// Bit 0-11 -> 100-111
-				// Bit 12-23 -> 200-207
-				// Bit 24-35 -> 300-307
-				// Bit 36-47 -> 400-407
-				elecid := 100*(channelNumber/12+1) + (channelNumber % 12)
-				trgChannels = append(trgChannels, elecid)
-			}
-			channelNumber--
+	for bit := N_TRG_CH - 1; bit >= 0; bit-- {
+		if CheckBit(data[position+2-bit/16], uint16(bit%16)) {
+			trgChannels = append(trgChannels, uint16(100*(bit/slotsPerLink+1)+bit%slotsPerLink))
 		}
-		position++
 	}
+	position += 3
 
 	//Trigger lost type 2
 	triggerLost2 := uint32(data[position]&0x0FFFF) << 16

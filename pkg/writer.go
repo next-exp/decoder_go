@@ -12,6 +12,8 @@ import (
 
 type Writer struct {
 	layout              eventLayout
+	triggers            triggerLayout
+	bfSum               *hdf5.Dataset
 	writeErr            error
 	File                *hdf5.File
 	Filename            string
@@ -46,8 +48,6 @@ type Writer struct {
 	EvtCounter          int
 }
 
-const N_TRG_CH = 48
-
 var initStrings = sync.OnceFunc(func() { hdf5.SetStringLength(STRLEN) })
 var initBlosc = sync.OnceValue(func() error {
 	_, _, err := hdf5.RegisterBlosc()
@@ -64,6 +64,9 @@ func NewWriter(filename string) (*Writer, error) {
 
 	var err error
 	writer := &Writer{}
+	if err := writer.triggers.configure(configuration.BFTriggers); err != nil {
+		return nil, err
+	}
 	if configuration.NoDB && configuration.SipmElectronicsIDs != nil {
 		writer.layout.sipm, err = sipmLayout(configuration.SipmElectronicsIDs)
 		if err != nil {
@@ -277,14 +280,17 @@ func (w *Writer) createEventDatasets(event *EventType, sets []waveformSet) error
 		return fmt.Errorf("write trigger configuration: %w", err)
 	}
 	l := &w.layout
-	nTrgChs := len(l.pmt.order) + len(l.lg.order)
-	if !configuration.NoDB {
-		nTrgChs = len(sensorsMap.Pmts.ToSensorID) + len(sensorsMap.Fibers.ToSensorID)
-	}
+	w.triggers.index(event)
 	var err error
-	w.TriggerChannels, err = create2dArray(w.TriggerGroup, "events", nTrgChs)
+	w.TriggerChannels, err = create2dArray(w.TriggerGroup, "events", w.triggers.width)
 	if err != nil {
 		return fmt.Errorf("create trigger channels: %w", err)
+	}
+	if w.triggers.hasSum {
+		w.bfSum, err = create2dArray(w.TriggerGroup, "bf_sum", triggerLinks)
+		if err != nil {
+			return fmt.Errorf("create BF SUM triggers: %w", err)
+		}
 	}
 	for _, set := range sets {
 		name, order := set.layout.name, set.layout.order
@@ -375,18 +381,15 @@ func (w *Writer) appendEvent(event *EventType) error {
 		}
 	}
 
-	if configuration.NoDB {
-		if err := writeTriggerChannelsNoDB(w.TriggerChannels, event, w.EvtCounter); err != nil {
-			return fmt.Errorf("write TriggerChannels: %w", err)
-		}
-	} else {
-		sortedSensorIDs := buildSortedSensorIDs(sensorsMap.Pmts.ToSensorID, sensorsMap.Fibers.ToSensorID)
-
-		if err := writeTriggerChannels(w.TriggerChannels, event.TriggerConfig.TrgChannels, sensorsMap.Pmts.ToSensorID, sensorsMap.Fibers.ToSensorID, sortedSensorIDs, w.EvtCounter); err != nil {
-			return fmt.Errorf("write TriggerChannels: %w", err)
+	channels, sums := w.triggers.resolve(event.TriggerConfig.TrgChannels)
+	if err := appendRows(w.TriggerChannels, &channels, w.EvtCounter, []uint{1, uint(len(channels))}); err != nil {
+		return fmt.Errorf("write TriggerChannels: %w", err)
+	}
+	if w.bfSum != nil {
+		if err := appendRows(w.bfSum, &sums, w.EvtCounter, []uint{1, triggerLinks}); err != nil {
+			return fmt.Errorf("write BF SUM triggers: %w", err)
 		}
 	}
-
 	lost := TriggerLostHDF5{triggerLost1: int32(event.TriggerConfig.TriggerLost1), triggerLost2: int32(event.TriggerConfig.TriggerLost2)}
 	if err := writeEntryToTable(w.TriggerLostTable, lost, w.EvtCounter); err != nil {
 		return fmt.Errorf("write trigger losses: %w", err)
@@ -400,61 +403,6 @@ func (w *Writer) appendEvent(event *EventType) error {
 	}
 	w.EvtCounter++
 	return nil
-}
-
-func writeTriggerChannels(dset *hdf5.Dataset, channels []uint16,
-	pmtSensors map[uint16]uint16, fiberSensors map[uint16]uint16,
-	sortedSensorIDs []uint16, evtCounter int) error {
-	nTrgChs := len(sortedSensorIDs)
-	posMap := make(map[uint16]int, nTrgChs)
-	for i, sensorID := range sortedSensorIDs {
-		posMap[sensorID] = i
-	}
-	trgChannels := make([]int16, nTrgChs)
-	for _, elecid := range channels {
-		sensorID, exists := pmtSensors[elecid]
-		if !exists {
-			// Normalize odd (HG) fiber elecIDs to even before lookup
-			lookupID := elecid
-			if elecid%2 == 1 {
-				lookupID = elecid - 1
-			}
-			sensorID, exists = fiberSensors[lookupID]
-		}
-		if exists {
-			if pos, ok := posMap[sensorID]; ok {
-				trgChannels[pos] = 1
-			}
-		} else {
-			fmt.Println("Trigger channel not found in mapping: ", elecid)
-		}
-	}
-	return appendRows(dset, &trgChannels, evtCounter, []uint{1, uint(nTrgChs)})
-}
-
-func writeTriggerChannelsNoDB(dset *hdf5.Dataset, event *EventType, evtCounter int) error {
-	sortedElecIDs := buildSortedElecIDs(event.PmtWaveforms, event.FibersLG)
-	nTrgChs := len(sortedElecIDs)
-	posMap := make(map[uint16]int, nTrgChs)
-	for i, elecID := range sortedElecIDs {
-		posMap[elecID] = i
-	}
-	trgChannels := make([]int16, nTrgChs)
-	for _, elecid := range event.TriggerConfig.TrgChannels {
-		pos, ok := posMap[elecid]
-		// Exact IDs take precedence. Only HG fibers share a trigger row with their LG partner.
-		if !ok && elecid%2 == 1 {
-			if _, fiber := event.FibersLG[elecid-1]; fiber {
-				pos, ok = posMap[elecid-1]
-			}
-		}
-		if ok {
-			trgChannels[pos] = 1
-		} else {
-			fmt.Println("Trigger channel not found: ", elecid)
-		}
-	}
-	return appendRows(dset, &trgChannels, evtCounter, []uint{1, uint(nTrgChs)})
 }
 
 func writeWaveforms(dset *hdf5.Dataset, waveforms map[uint16][]int16,
@@ -607,6 +555,11 @@ func (w *Writer) Close() error {
 	if w.TriggerChannels != nil {
 		if err := w.TriggerChannels.Close(); err != nil {
 			errs = append(errs, fmt.Errorf("error closing trigger channels: %w", err))
+		}
+	}
+	if w.bfSum != nil {
+		if err := w.bfSum.Close(); err != nil {
+			errs = append(errs, fmt.Errorf("error closing BF SUM triggers: %w", err))
 		}
 	}
 	if w.RunGroup != nil {

@@ -173,6 +173,19 @@ func writeFiberPedestals(evtFormat *EventFormat, channelMask []uint16, baselines
 	}
 }
 
+// fiberLGPartner returns the physical fiber row for an odd HG input.
+// The X17 and X19 wires are swapped on the board.
+func fiberLGPartner(hg uint16) uint16 {
+	switch hg % 100 {
+	case 17:
+		return hg + 1
+	case 19:
+		return hg - 3
+	default:
+		return hg - 1
+	}
+}
+
 func processFiberIds(event *EventType, configuration Configuration) {
 	if configuration.Verbosity > 2 {
 		message := fmt.Sprintf("processFiberIds: Initial FibersLG count=%d, ChannelsHG=%t",
@@ -186,15 +199,7 @@ func processFiberIds(event *EventType, configuration Configuration) {
 		// Odd channels (101, 103, 105, ...) -> High Gain, remapped to even elecID (100, 102, 104, ...)
 		if event.FiberConfig.ChannelsHG {
 			if elecID%2 == 1 {
-				evenElecID := elecID - 1
-				// Hardware wiring bug: channels X17 and X19 have swapped HG/LG pairing
-				// X17 pairs with X18 (not X16), X19 pairs with X16 (not X18)
-				switch elecID % 100 {
-				case 17:
-					evenElecID = elecID + 1
-				case 19:
-					evenElecID = elecID - 3
-				}
+				evenElecID := fiberLGPartner(elecID)
 				event.FibersHG[evenElecID] = waveform
 				event.FiberBaselinesHG[evenElecID] = event.FiberBaselinesLG[elecID]
 				delete(event.FibersLG, elecID)

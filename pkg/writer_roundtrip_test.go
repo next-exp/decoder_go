@@ -532,7 +532,8 @@ func TestWriterNoDBPMTTriggerIDs(t *testing.T) {
 		{"both PMTs", []uint16{100, 101}, nil, 3, []int16{1, 1}},
 		{"absent odd PMT", []uint16{100}, nil, 1 << 1, []int16{0}},
 		{"PMT next to fiber", []uint16{101}, []uint16{100}, 1 << 1, []int16{0, 1}},
-		{"odd PMT and HG fiber", []uint16{100, 101}, []uint16{104}, 1<<1 | 1<<5, []int16{0, 1, 1}},
+		{"odd PMT and BF on next link", []uint16{100, 101}, []uint16{204}, 1<<1 | 1<<14, []int16{0, 1, 1}},
+		{"missing BF slot", []uint16{100}, []uint16{204}, 1<<12 | 1<<13 | 1<<15, []int16{0, 0}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			e := newTestEvent()
@@ -543,7 +544,7 @@ func TestWriterNoDBPMTTriggerIDs(t *testing.T) {
 				e.FibersLG[id] = []int16{456}
 			}
 			words := make([]uint16, 17)
-			words[12] = tc.mask // Trigger bits 0–11 map to electronics IDs 100–111.
+			words[12] = tc.mask // Link 0 occupies bits 0–11, link 1 starts at bit 12.
 			ReadTriggerFEC(words, e)
 
 			path := filepath.Join(t.TempDir(), "triggers.h5")
