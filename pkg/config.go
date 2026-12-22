@@ -1,5 +1,12 @@
 package decoder
 
+// BFTriggerConfig describes the trigger settings for one BF link. The
+// trigger packet does not contain the gain selector or SUM enable bit.
+type BFTriggerConfig struct {
+	HighGainMask uint16 `json:"high_gain_mask"` // Register 0x15, one bit per slot.
+	Sum          bool   `json:"sum"`            // Register 0x10 bit 15 replaces slot 11.
+}
+
 type Configuration struct {
 	MaxEvents        int            `json:"max_events"`
 	Verbosity        int            `json:"verbosity"`
@@ -29,6 +36,9 @@ type Configuration struct {
 	CompressionLevel int            `json:"compression_level"`
 	BloscAlgorithm   BloscAlgorithm `json:"blosc_algorithm"`
 	BloscShuffle     BloscShuffle   `json:"blosc_shuffle"`
+
+	// Zero-based TRG link (0..3). Omitted links use LG pairing and no SUM.
+	BFTriggers map[uint16]BFTriggerConfig `json:"bf_triggers"`
 
 	// Supply the fixed electronics order for no_db SiPM output. An empty
 	// list disables SiPM rows. Omit it only for unsuppressed SiPM data.
