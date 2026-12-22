@@ -45,7 +45,6 @@ func convertToHdf5String(s string) [STRLEN]byte {
 func openFile(fname string) (*hdf5.File, error) {
 	f, err := hdf5.CreateFile(fname, hdf5.F_ACC_TRUNC)
 	if err != nil {
-		logger.Error(err.Error())
 		err = &ErrOpenFile{
 			Filename: fname,
 			Err:      err,
@@ -57,7 +56,6 @@ func openFile(fname string) (*hdf5.File, error) {
 func createGroup(file *hdf5.File, groupName string) (*hdf5.Group, error) {
 	g, err := file.CreateGroup(groupName)
 	if err != nil {
-		logger.Error(err.Error())
 		err = &ErrCreateGroup{
 			GroupName: groupName,
 			Err:       err,
