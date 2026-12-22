@@ -23,23 +23,39 @@ func ReadSipmFEC(data []uint16, evtFormat *EventFormat, dateHeader *EventHeaderS
 	// SiPMs are sampled at 1 MHz, while PMTs are sampled at 40 MHz
 	// The buffer samples parameter from the headers is for PMTs
 	bufferSamples = bufferSamples / 40
+	if bufferSamples == 0 {
+		event.Error = true
+		logger.Error("invalid SiPM buffer length")
+		return
+	}
+	if event.sipmSamples != 0 && event.sipmSamples != int(bufferSamples) {
+		event.Error = true
+		logger.Error("inconsistent SiPM buffer lengths in event")
+		return
+	}
+	event.sipmZS = event.sipmZS || ZeroSuppression
 
-	MAX_SiPMs := 3584
-	MAX_FEBs := 56
+	const MAX_SiPMs = maxSipmFEBs * channelsPerFEB
 	// Map elecID -> last_value (for decompression)
 	// Previous waveform values, used for decompression
 	// Values are indexed by sipmPosition(elecID) to avoid
 	// using the map for every waveform sample
 	lastValues := make([]int16, MAX_SiPMs)
 	// Channel mask for each FEB, first index is the FEB ID
-	chMasks := make([][]uint16, MAX_FEBs)
+	chMasks := make([][]uint16, maxSipmFEBs)
 
 	wfPointers := make([]*[]int16, MAX_SiPMs)
 
 	// Store the payload until we have the two links
 	// Each SiPM FEC has two links (with its own FEC ID)
 	// Odd words are the first link, even words are the second link
+	if _, duplicate := sipmPayloads[FecID]; duplicate {
+		event.Error = true
+		logger.Error("duplicate SiPM link")
+		return
+	}
 	sipmPayloads[FecID] = data
+	event.sipmSamples = int(bufferSamples)
 
 	// Find partner
 	var channelA, channelB uint16
@@ -70,7 +86,7 @@ func ReadSipmFEC(data []uint16, evtFormat *EventFormat, dateHeader *EventHeaderS
 
 		var previousFT uint32 = 0
 		var nextFT uint32 = 0
-		endOfData := false
+		endOfData := numberOfFEB == 0
 		for !endOfData {
 			time = time + 1
 			var j uint16
@@ -85,6 +101,11 @@ func ReadSipmFEC(data []uint16, evtFormat *EventFormat, dateHeader *EventHeaderS
 				}
 
 				febID := (payload[position] & 0x0FC00) >> 10
+				if febID >= maxSipmFEBs {
+					event.Error = true
+					logger.Error(fmt.Sprintf("invalid SiPM FEB ID %d", febID))
+					return
+				}
 				febInfo := payload[position] & 0x03FF
 				emptyFeb := (febInfo & 0x0002) >> 1
 

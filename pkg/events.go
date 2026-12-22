@@ -1,6 +1,9 @@
 package decoder
 
 type EventType struct {
+	hasReadoutCode   bool
+	sipmSamples      int // Header length is available even when every FEB is zero suppressed.
+	sipmZS           bool
 	RunNumber        uint32
 	PmtWaveforms     map[uint16][]int16
 	BlrWaveforms     map[uint16][]int16
@@ -23,6 +26,23 @@ type EventType struct {
 	PmtSumWaveform *[]int16
 	PmtSumBaseline uint16
 	Error          bool
+}
+
+// The TRG FEC can report a different code from the readout headers. Use
+// it only for TRG-only events. Zero is itself a valid external trigger.
+func (e *EventType) recordTriggerCode(fecType, code uint16) {
+	if fecType == 2 {
+		if !e.hasReadoutCode {
+			e.TriggerType = code
+		}
+		return
+	}
+	if e.hasReadoutCode && e.TriggerType != code {
+		e.Error = true
+		return
+	}
+	e.hasReadoutCode = true
+	e.TriggerType = code
 }
 
 type SensorsMap struct {

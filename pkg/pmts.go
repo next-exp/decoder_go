@@ -223,21 +223,22 @@ func writePmtPedestals(evtFormat *EventFormat, channelMask []uint16, baselines m
 }
 
 func processPmtIds(event *EventType, configuration Configuration) {
-	extTriggerCh := configuration.ExtTrigger
 	for elecID, waveform := range event.PmtWaveforms {
-		// Check external trigger
-		if elecID == uint16(extTriggerCh) {
+		// Dedicated inputs have their own datasets. Extract them before
+		// dual/HG remapping so they cannot also appear as BLR channels.
+		external := int(elecID) == configuration.ExtTrigger
+		sum := int(elecID) == configuration.PmtSumCh
+		if external {
 			event.ExtTrgWaveform = &waveform
-			delete(event.PmtWaveforms, elecID)
-			delete(event.Baselines, elecID)
 		}
-
-		// Check PMT sum waveform
-		if elecID == uint16(configuration.PmtSumCh) {
+		if sum {
 			event.PmtSumWaveform = &waveform
 			event.PmtSumBaseline = event.Baselines[elecID]
+		}
+		if external || sum {
 			delete(event.PmtWaveforms, elecID)
 			delete(event.Baselines, elecID)
+			continue
 		}
 
 		// Check dual channels

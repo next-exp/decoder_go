@@ -52,18 +52,7 @@ func processWorkerResults(results chan decoder.EventType, writer *decoder.Writer
 	for event := range results {
 		fmt.Println("Processed event: ", evtsProcessed, event.EventID)
 		start := time.Now()
-		if configuration.WriteData && !event.Error {
-			if configuration.SplitTrg {
-				switch int(event.TriggerType) {
-				case configuration.TrgCode1:
-					writer.WriteEvent(&event)
-				case configuration.TrgCode2:
-					writer2.WriteEvent(&event)
-				}
-			} else {
-				writer.WriteEvent(&event)
-			}
-		}
+		decoder.ProcessDecodedEvent(event, configuration, writer, writer2)
 
 		evtsProcessed++
 		if evtsProcessed >= evtsToRead {

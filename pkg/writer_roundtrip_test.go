@@ -26,10 +26,10 @@ func datasetDims(t *testing.T, f *hdf5.File, path string) []uint {
 	if err != nil {
 		t.Fatalf("opening dataset %s: %v", path, err)
 	}
-	// Note: datasets returned by OpenDataset must not be Close()d here:
-	// hdf5-go's Dataset.Close panics on the nil datatype it stores for
-	// opened (vs created) datasets. They are released with the file.
-	dims, _, err := dset.Space().SimpleExtentDims()
+	defer dset.Close()
+	space := dset.Space()
+	defer space.Close()
+	dims, _, err := space.SimpleExtentDims()
 	if err != nil {
 		t.Fatalf("dims of %s: %v", path, err)
 	}
@@ -42,10 +42,10 @@ func readInt16Dataset(t *testing.T, f *hdf5.File, path string) ([]int16, []uint)
 	if err != nil {
 		t.Fatalf("opening dataset %s: %v", path, err)
 	}
-	// Note: datasets returned by OpenDataset must not be Close()d here:
-	// hdf5-go's Dataset.Close panics on the nil datatype it stores for
-	// opened (vs created) datasets. They are released with the file.
-	dims, _, err := dset.Space().SimpleExtentDims()
+	defer dset.Close()
+	space := dset.Space()
+	defer space.Close()
+	dims, _, err := space.SimpleExtentDims()
 	if err != nil {
 		t.Fatalf("dims of %s: %v", path, err)
 	}
@@ -68,8 +68,10 @@ func readTableRows[T any](t *testing.T, f *hdf5.File, path string) []T {
 	if err != nil {
 		t.Fatalf("opening table %s: %v", path, err)
 	}
-	// See note in readInt16Dataset about not closing opened datasets.
-	dims, _, err := dset.Space().SimpleExtentDims()
+	defer dset.Close()
+	space := dset.Space()
+	defer space.Close()
+	dims, _, err := space.SimpleExtentDims()
 	if err != nil {
 		t.Fatalf("dims of %s: %v", path, err)
 	}

@@ -24,6 +24,9 @@ func TestLoadDatabaseHddemo(t *testing.T) {
 		t.Skip("set DECODER_TEST_DB=1 to run DB integration tests")
 	}
 
+	old := sensorsMap
+	t.Cleanup(func() { sensorsMap = old })
+	setTestConfiguration(t, Configuration{})
 	fixture := loadDBFixture(t, "testdata/hddemo_616_db.json")
 
 	host := getenvDefault("DECODER_TEST_DB_HOST", "127.0.0.1")
@@ -87,5 +90,17 @@ func TestLoadDatabaseHddemo(t *testing.T) {
 	}
 	if len(sensorsMap.Pmts.ToSensorID) != wantPmts {
 		t.Errorf("PMT mappings = %d, snapshot has %d", len(sensorsMap.Pmts.ToSensorID), wantPmts)
+	}
+
+	// Switching to electronics ordering must not retain this run's mapping.
+	setTestConfiguration(t, Configuration{NoDB: true})
+	if err := LoadDatabase(dbConn, 616); err != nil {
+		t.Fatal(err)
+	}
+	if sensorsMap.Sipms.ToSensorID != nil || sensorsMap.Pmts.ToSensorID != nil || sensorsMap.Fibers.ToSensorID != nil {
+		t.Fatal("no_db loaded or retained a sensor mapping")
+	}
+	if len(fecElecIDBase) != len(snapshotBase) || huffmanCodesPmts == nil || huffmanCodesSipms == nil {
+		t.Fatal("no_db lost decoding tables")
 	}
 }
