@@ -156,7 +156,7 @@ func TestHDDemoTriggerPositions(t *testing.T) {
 
 			// BF1 selects HG on slots 8 and 9 (swapped), BF2 only on
 			// slot 8. BF2 and BF3 use SUM instead of individual slot 11.
-			const settings = `{"bf_triggers":{
+			const settings = `{"trigger_links":{
                 "0":{"high_gain_mask":768},
                 "1":{"high_gain_mask":256,"sum":true},
                 "2":{"sum":true}
@@ -196,8 +196,7 @@ func TestSharedTriggerSum(t *testing.T) {
 		t.Run(fmt.Sprintf("no_db_%t", noDB), func(t *testing.T) {
 			cfg := Configuration{NoDB: noDB, WriteData: true}
 			if err := json.Unmarshal([]byte(`{
-				"trigger_links":{"0":{"sum":true},"1":{"sum":true}},
-				"bf_triggers":{"2":{"sum":true}}
+				"trigger_links":{"0":{"sum":true},"1":{"sum":true},"2":{"sum":true}}
 			}`), &cfg); err != nil {
 				t.Fatal(err)
 			}
@@ -229,11 +228,8 @@ func TestTriggerSumWithoutSensorRows(t *testing.T) {
 
 func TestInvalidTriggerLinks(t *testing.T) {
 	for _, cfg := range []Configuration{
-		{BFTriggers: map[uint16]BFTriggerConfig{4: {Sum: true}}},
-		{BFTriggers: map[uint16]BFTriggerConfig{0: {HighGainMask: 0x1000}}},
 		{TriggerLinks: map[uint16]TriggerLinkConfig{4: {Sum: true}}},
 		{TriggerLinks: map[uint16]TriggerLinkConfig{0: {HighGainMask: 0x1000}}},
-		{TriggerLinks: map[uint16]TriggerLinkConfig{0: {Sum: true}}, BFTriggers: map[uint16]BFTriggerConfig{0: {}}},
 	} {
 		setTestConfiguration(t, cfg)
 		path := filepath.Join(t.TempDir(), "invalid.h5")
@@ -249,7 +245,7 @@ func TestInvalidTriggerLinks(t *testing.T) {
 }
 
 func TestBFSeparateGainRows(t *testing.T) {
-	setTestConfiguration(t, Configuration{NoDB: true, BFTriggers: map[uint16]BFTriggerConfig{0: {HighGainMask: 2}}})
+	setTestConfiguration(t, Configuration{NoDB: true, TriggerLinks: map[uint16]TriggerLinkConfig{0: {HighGainMask: 2}}})
 	e := newTestEvent()
 	for _, id := range []uint16{100, 101, 102, 103} {
 		e.FibersLG[id] = []int16{1}

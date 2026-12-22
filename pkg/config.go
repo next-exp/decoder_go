@@ -6,9 +6,6 @@ type TriggerLinkConfig struct {
 	Sum          bool   `json:"sum"`            // Register 0x10 bit 15 replaces slot 11.
 }
 
-// BFTriggerConfig retains source compatibility with BF-only configurations.
-type BFTriggerConfig = TriggerLinkConfig
-
 type Configuration struct {
 	MaxEvents        int            `json:"max_events"`
 	Verbosity        int            `json:"verbosity"`
@@ -41,8 +38,6 @@ type Configuration struct {
 
 	// Zero-based TRG link (0..3). Omitted links use LG pairing and no SUM.
 	TriggerLinks map[uint16]TriggerLinkConfig `json:"trigger_links,omitempty"`
-	// Legacy settings. Each link may appear in only one map.
-	BFTriggers map[uint16]BFTriggerConfig `json:"bf_triggers,omitempty"`
 
 	// Supply the fixed electronics order for no_db SiPM output. An empty
 	// list disables SiPM rows. Omit it only for unsuppressed SiPM data.

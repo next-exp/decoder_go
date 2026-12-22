@@ -17,19 +17,7 @@ type triggerLayout struct {
 	pmts, fibers map[uint16]int // electronics ID -> /Trigger/events column
 }
 
-func (l *triggerLayout) configure(cfg Configuration) error {
-	for link := range cfg.BFTriggers {
-		if _, ok := cfg.TriggerLinks[link]; ok {
-			return fmt.Errorf("trigger link %d specified in both trigger_links and bf_triggers", link)
-		}
-	}
-	if err := l.setLinks(cfg.BFTriggers); err != nil {
-		return err
-	}
-	return l.setLinks(cfg.TriggerLinks)
-}
-
-func (l *triggerLayout) setLinks(settings map[uint16]TriggerLinkConfig) error {
+func (l *triggerLayout) configure(settings map[uint16]TriggerLinkConfig) error {
 	for link, cfg := range settings {
 		if link >= triggerLinks {
 			return fmt.Errorf("invalid trigger link %d (expected 0..3)", link)

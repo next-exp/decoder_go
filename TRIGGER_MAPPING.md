@@ -59,9 +59,8 @@ slots 8 and 9 and all BF2 slots, and enables SUM on BF2.
   decimal. A set bit selects HG. The waveform header's HG flag describes
   the readout layout and cannot supply this mask.
 
-Existing `Configuration.BFTriggers` and `bf_triggers` settings remain valid.
-Specifying the same link in both maps is an error. Each writer snapshots
-the settings at open. If the hardware settings change, use a new writer.
+Each writer snapshots the link settings when it opens. If the hardware
+settings change, use a new writer.
 
 ## Read SUM hits
 
@@ -71,6 +70,4 @@ For example, simultaneous SUM hits on links 0 and 1 produce `[1, 1, 0, 0]`.
 Those hits leave the individual sensors unmarked in `/Trigger/events`.
 Other slots can still trigger individual sensors in the same event.
 
-The writer uses `/Trigger/sum` for both PMT and BF hits, including runs
-configured through `bf_triggers`. Readers that also support older files
-can fall back to `/Trigger/bf_sum` for BF hits when `/Trigger/sum` is absent.
+The writer uses `/Trigger/sum` for both PMT and BF hits.

@@ -64,7 +64,7 @@ func NewWriter(filename string) (*Writer, error) {
 
 	var err error
 	writer := &Writer{}
-	if err := writer.triggers.configure(configuration); err != nil {
+	if err := writer.triggers.configure(configuration.TriggerLinks); err != nil {
 		return nil, err
 	}
 	if configuration.NoDB && configuration.SipmElectronicsIDs != nil {
