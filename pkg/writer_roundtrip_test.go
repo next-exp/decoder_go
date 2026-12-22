@@ -519,3 +519,57 @@ func TestEndToEndNoDBFixture(t *testing.T) {
 		t.Errorf("pmt_baselines = %v dims %v, want [3088 3018 3014 ...]", baselines, baseDims)
 	}
 }
+
+func TestWriterNoDBPMTTriggerIDs(t *testing.T) {
+	setTestConfiguration(t, Configuration{NoDB: true, WriteData: true})
+	for _, tc := range []struct {
+		name         string
+		pmts, fibers []uint16
+		mask         uint16
+		want         []int16
+	}{
+		{"odd PMT", []uint16{100, 101}, nil, 1 << 1, []int16{0, 1}},
+		{"both PMTs", []uint16{100, 101}, nil, 3, []int16{1, 1}},
+		{"absent odd PMT", []uint16{100}, nil, 1 << 1, []int16{0}},
+		{"PMT next to fiber", []uint16{101}, []uint16{100}, 1 << 1, []int16{0, 1}},
+		{"odd PMT and HG fiber", []uint16{100, 101}, []uint16{104}, 1<<1 | 1<<5, []int16{0, 1, 1}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e := newTestEvent()
+			for _, id := range tc.pmts {
+				e.PmtWaveforms[id] = []int16{123}
+			}
+			for _, id := range tc.fibers {
+				e.FibersLG[id] = []int16{456}
+			}
+			words := make([]uint16, 17)
+			words[12] = tc.mask // Trigger bits 0–11 map to electronics IDs 100–111.
+			ReadTriggerFEC(words, e)
+
+			path := filepath.Join(t.TempDir(), "triggers.h5")
+			w, err := NewWriter(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := w.WriteEvent(e); err != nil {
+				t.Error(err)
+			}
+			if err := w.Close(); err != nil {
+				t.Fatal(err)
+			}
+			f := openForRead(t, path)
+			rows := readTableRows[SensorMappingHDF5](t, f, "/Sensors/DataPMT")
+			var pmts []uint16
+			for _, row := range rows {
+				pmts = append(pmts, uint16(row.channel))
+			}
+			if !reflect.DeepEqual(pmts, tc.pmts) {
+				t.Fatalf("DataPMT IDs = %v, want %v", pmts, tc.pmts)
+			}
+			got, dims := readInt16Dataset(t, f, "/Trigger/events")
+			if !reflect.DeepEqual(dims, []uint{1, uint(len(tc.want))}) || !reflect.DeepEqual(got, tc.want) {
+				t.Errorf("trigger IDs %v: got %v (shape %v), want %v", e.TriggerConfig.TrgChannels, got, dims, tc.want)
+			}
+		})
+	}
+}

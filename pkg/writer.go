@@ -376,9 +376,7 @@ func (w *Writer) appendEvent(event *EventType) error {
 	}
 
 	if configuration.NoDB {
-		sortedElecIDs := buildSortedElecIDs(event.PmtWaveforms, event.FibersLG)
-
-		if err := writeTriggerChannelsNoDB(w.TriggerChannels, event.TriggerConfig.TrgChannels, sortedElecIDs, w.EvtCounter); err != nil {
+		if err := writeTriggerChannelsNoDB(w.TriggerChannels, event, w.EvtCounter); err != nil {
 			return fmt.Errorf("write TriggerChannels: %w", err)
 		}
 	} else {
@@ -434,22 +432,23 @@ func writeTriggerChannels(dset *hdf5.Dataset, channels []uint16,
 	return appendRows(dset, &trgChannels, evtCounter, []uint{1, uint(nTrgChs)})
 }
 
-func writeTriggerChannelsNoDB(dset *hdf5.Dataset, channels []uint16, sortedElecIDs []uint16, evtCounter int) error {
+func writeTriggerChannelsNoDB(dset *hdf5.Dataset, event *EventType, evtCounter int) error {
+	sortedElecIDs := buildSortedElecIDs(event.PmtWaveforms, event.FibersLG)
 	nTrgChs := len(sortedElecIDs)
 	posMap := make(map[uint16]int, nTrgChs)
 	for i, elecID := range sortedElecIDs {
 		posMap[elecID] = i
 	}
 	trgChannels := make([]int16, nTrgChs)
-	for _, elecid := range channels {
-		lookupID := elecid
-		// Normalize odd (HG) fiber elecIDs to even before lookup
-		if elecid%2 == 1 {
-			if _, ok := posMap[elecid-1]; ok {
-				lookupID = elecid - 1
+	for _, elecid := range event.TriggerConfig.TrgChannels {
+		pos, ok := posMap[elecid]
+		// Exact IDs take precedence. Only HG fibers share a trigger row with their LG partner.
+		if !ok && elecid%2 == 1 {
+			if _, fiber := event.FibersLG[elecid-1]; fiber {
+				pos, ok = posMap[elecid-1]
 			}
 		}
-		if pos, ok := posMap[lookupID]; ok {
+		if ok {
 			trgChannels[pos] = 1
 		} else {
 			fmt.Println("Trigger channel not found: ", elecid)
