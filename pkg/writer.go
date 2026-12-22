@@ -13,7 +13,7 @@ import (
 type Writer struct {
 	layout              eventLayout
 	triggers            triggerLayout
-	bfSum               *hdf5.Dataset
+	triggerSum          *hdf5.Dataset
 	writeErr            error
 	File                *hdf5.File
 	Filename            string
@@ -64,7 +64,7 @@ func NewWriter(filename string) (*Writer, error) {
 
 	var err error
 	writer := &Writer{}
-	if err := writer.triggers.configure(configuration.BFTriggers); err != nil {
+	if err := writer.triggers.configure(configuration); err != nil {
 		return nil, err
 	}
 	if configuration.NoDB && configuration.SipmElectronicsIDs != nil {
@@ -287,9 +287,12 @@ func (w *Writer) createEventDatasets(event *EventType, sets []waveformSet) error
 		return fmt.Errorf("create trigger channels: %w", err)
 	}
 	if w.triggers.hasSum {
-		w.bfSum, err = create2dArray(w.TriggerGroup, "bf_sum", triggerLinks)
+		w.triggerSum, err = create2dArray(w.TriggerGroup, "sum", triggerLinks)
 		if err != nil {
-			return fmt.Errorf("create BF SUM triggers: %w", err)
+			return fmt.Errorf("create SUM triggers: %w", err)
+		}
+		if err := linkLegacyTriggerSum(w.TriggerGroup, w.triggerSum); err != nil {
+			return err
 		}
 	}
 	for _, set := range sets {
@@ -385,9 +388,9 @@ func (w *Writer) appendEvent(event *EventType) error {
 	if err := appendRows(w.TriggerChannels, &channels, w.EvtCounter, []uint{1, uint(len(channels))}); err != nil {
 		return fmt.Errorf("write TriggerChannels: %w", err)
 	}
-	if w.bfSum != nil {
-		if err := appendRows(w.bfSum, &sums, w.EvtCounter, []uint{1, triggerLinks}); err != nil {
-			return fmt.Errorf("write BF SUM triggers: %w", err)
+	if w.triggerSum != nil {
+		if err := appendRows(w.triggerSum, &sums, w.EvtCounter, []uint{1, triggerLinks}); err != nil {
+			return fmt.Errorf("write SUM triggers: %w", err)
 		}
 	}
 	lost := TriggerLostHDF5{triggerLost1: int32(event.TriggerConfig.TriggerLost1), triggerLost2: int32(event.TriggerConfig.TriggerLost2)}
@@ -557,9 +560,9 @@ func (w *Writer) Close() error {
 			errs = append(errs, fmt.Errorf("error closing trigger channels: %w", err))
 		}
 	}
-	if w.bfSum != nil {
-		if err := w.bfSum.Close(); err != nil {
-			errs = append(errs, fmt.Errorf("error closing BF SUM triggers: %w", err))
+	if w.triggerSum != nil {
+		if err := w.triggerSum.Close(); err != nil {
+			errs = append(errs, fmt.Errorf("error closing SUM triggers: %w", err))
 		}
 	}
 	if w.RunGroup != nil {

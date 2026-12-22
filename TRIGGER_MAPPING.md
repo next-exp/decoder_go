@@ -5,7 +5,10 @@ identifies a hit. `ReadTriggerFEC` keeps the compact channel code
 `100 * (link + 1) + slot` in `TriggerData.TrgChannels`. The trigger FEC can
 arrive first, so the writer resolves the code after the event is complete.
 
-- An exact PMT electronics ID takes precedence.
+- If SUM is enabled on a link, slot 11 identifies its aggregate trigger.
+  This takes precedence over an exact PMT electronics ID and works even
+  when the card sends no waveform for slot 11.
+- Otherwise an exact PMT electronics ID takes precedence over BF lookup.
 - A BF slot selects ADC input `2 * slot` (LG) or `2 * slot + 1` (HG) within
   its electronics group. For example, bit 3 on BF1 selects wire 106 or 107.
   Both map to row 106 in a paired readout.
@@ -17,33 +20,57 @@ The writer orders `/Trigger/events` columns by electronics ID in `no_db`
 mode and by sensor ID in DB mode. Each cell is 1 if the sensor triggered,
 otherwise 0. Unmapped slots do not activate neighboring sensors.
 
-## Set the BF gain and SUM mode for a run
+## Set SUM and BF gain selection for a run
 
-The trigger packet omits both settings. The default assumes LG selection and
-SUM disabled. Supply the actual register settings in `Configuration.BFTriggers`
-before opening the writer, or use the standalone JSON configuration.
+The trigger packet omits both settings. Supply the actual register settings in
+`Configuration.TriggerLinks` before opening the writer, or use `trigger_links`
+in the standalone JSON configuration. Keys are zero-based TRG links 0 through
+3. Omitted links default to SUM disabled and LG selection for BF slots.
+
+For example, to enable SUM independently on NEXT100 PMT1 and PMT2 on links
+0 and 1, use the following settings.
 
 ```json
 {
-  "bf_triggers": {
+  "trigger_links": {
+    "0": {"sum": true},
+    "1": {"sum": true}
+  }
+}
+```
+
+With the HDDEMO run 616 mapping, links 0, 1 and 2 correspond to BF1, BF2
+and BF3. Link 3 is the PMT board. The following example selects HG on BF1
+slots 8 and 9 and all BF2 slots, and enables SUM on BF2.
+
+```json
+{
+  "trigger_links": {
     "0": {"high_gain_mask": 768},
     "1": {"high_gain_mask": 4095, "sum": true}
   }
 }
 ```
 
-Keys are zero-based TRG links 0 through 3. In the HDDEMO run 616 mapping,
-links 0, 1 and 2 correspond to BF1, BF2 and BF3. Link 3 is the PMT board.
+- `sum` corresponds to register 0x10 bit 15 on either PMT or BF cards.
+  It controls trigger attribution independently of waveform transmission
+  (bit 14) and the existing `pmt_sum_ch` waveform setting.
+- `high_gain_mask` is the low 12 bits of BF register 0x15, expressed in
+  decimal. A set bit selects HG. The waveform header's HG flag describes
+  the readout layout and cannot supply this mask.
 
-- `high_gain_mask` is the low 12 bits of register 0x15, expressed in decimal.
-  A set bit selects HG. The example selects HG on BF1 slots 8 and 9 and all
-  BF2 slots. The waveform header's HG flag describes the readout layout and
-  cannot supply this mask.
-- `sum` corresponds to register 0x10 bit 15. When enabled, slot 11 on that
-  link reports an aggregate hit. The writer records it in `/Trigger/bf_sum`
-  and leaves the individual fiber unmarked. This optional int16 dataset
-  has one row per event and four columns in TRG link order. It is present
-  only when at least one link enables SUM and an event is written.
+Existing `Configuration.BFTriggers` and `bf_triggers` settings remain valid.
+Specifying the same link in both maps is an error. Each writer snapshots
+the settings at open. If the hardware settings change, use a new writer.
 
-Each writer snapshots these settings at open. If the hardware settings change,
-use a new writer for the affected events.
+## Read SUM hits
+
+When at least one link enables SUM, the first event creates `/Trigger/sum`,
+an int16 dataset with one row per event and four columns in TRG link order.
+For example, simultaneous SUM hits on links 0 and 1 produce `[1, 1, 0, 0]`.
+Those hits leave the individual sensors unmarked in `/Trigger/events`.
+Other slots can still trigger individual sensors in the same event.
+
+`/Trigger/bf_sum` is a hard link to the same dataset for compatibility.
+Both names include PMT and BF hits. Read only one of them. For older files
+that lack `/Trigger/sum`, look for `/Trigger/bf_sum`.
